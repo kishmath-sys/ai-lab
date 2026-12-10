@@ -75,7 +75,7 @@ The installer gets Node.js, Claude Code and Codex for you if they are missing. I
 
 ### Install
 
-1. Download **AI-Workspace-1.1.zip** from the [latest release](https://github.com/kishmath-sys/ai-lab/releases/latest).
+1. Download **AI-Workspace-1.1.zip** from the [latest release](https://github.com/kishmath-sys/ai-lab/releases/latest). You can also use the green **Code** button on this page, then **Download ZIP**.
 2. Unzip it and open the folder. Click the address bar, type `cmd` and press Enter.
 3. Type `py -3 install.py` and press Enter.
 
