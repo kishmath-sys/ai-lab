@@ -1,16 +1,11 @@
-# Never commit these
-config.json
-runs/
-_scratch/
-log.txt
-*.log
-
-# Python
 __pycache__/
 *.pyc
-
-# Built installer (rebuild with: python build.py dist)
+.pytest_cache/
+*.log
+.venv/
+venv/
 dist/
-Install-AILab.ps1
-_condensed/
-dnd-log.txt
+build/
+*.zip
+.DS_Store
+Thumbs.db

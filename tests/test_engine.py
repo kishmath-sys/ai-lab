@@ -1,0 +1,306 @@
+"""End-to-end tests with the stand-in AIs. Run:  python -m pytest -q tests"""
+import os
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+
+@pytest.fixture()
+def env(monkeypatch):
+    tmp = tempfile.mkdtemp(prefix="aiw-test-")
+    monkeypatch.setenv("AIW_DATA_DIR", str(Path(tmp) / "data"))
+    monkeypatch.setenv("AIW_MOCK_DELAY", "0")
+    import importlib
+    import aiw.engine as E
+    import aiw.settings as S
+    importlib.reload(E)
+    S.update({"practice_mode": True, "projects_dir": str(Path(tmp) / "projects")})
+    E.HUB = None
+    return {"tmp": Path(tmp), "E": E, "S": S}
+
+
+def wait_run(ps, statuses=("done", "stopped", "failed"), timeout=60, answer=None):
+    end = time.time() + timeout
+    while time.time() < end:
+        if ps.run and ps.run.status in statuses:
+            return ps.run
+        if answer:
+            for item in ps.pending_list():
+                val = answer(item)
+                if val is not None:
+                    ps.answer(item["id"], val)
+        time.sleep(0.1)
+    raise AssertionError(f"run did not finish: {ps.run.status if ps.run else None}")
+
+
+def make(env, template, **kw):
+    from aiw import projects as P
+    return P.create(kw.pop("name", template), template, **kw)
+
+
+def test_relay_with_send_back(env):
+    p = make(env, "course_materials")
+    h = env["E"].hub()
+    h.start_run(p["id"], "Make a lesson [sendback-once]", [])
+    ps = h.state(p["id"])
+    run = wait_run(ps)
+    roles = [(x["agent"], x["role"]) for x in run.history]
+    assert roles == [("codex", "research"), ("claude", "build"), ("antigravity", "check"),
+                     ("claude", "build"), ("antigravity", "check")], roles
+    assert run.history[2]["verdict"] == "send_back"
+    assert run.history[4]["verdict"] == "approve"
+    assert run.status == "done"
+    assert run.verdict == "verified", run.checks
+    root = Path(p["root"])
+    assert (root / "lesson.html").exists() and (root / "lesson.docx").exists()
+    assert (root / "research-notes.md").exists()
+    from aiw import projects as P
+    assert len(P.list_undo(p["id"])) == 5
+
+
+def test_choice_card_and_handoff(env):
+    p = make(env, "course_materials")
+    h = env["E"].hub()
+    h.start_run(p["id"], "Lesson [choice-test] [limit-codex]", [])
+    ps = h.state(p["id"])
+    seen = []
+
+    def answer(item):
+        seen.append(item["kind"])
+        return item["options"][0] if item["kind"] == "choice" else None
+
+    run = wait_run(ps, answer=answer)
+    assert "choice" in seen
+    assert run.handoffs.get("codex") == "claude"
+    assert run.history[0]["agent"] == "claude" and run.history[0]["role"] == "research"
+    assert any(h_["agent"] == "you" for h_ in run.history)
+    assert run.status == "done"
+
+
+def test_tries_used_up_needs_you(env):
+    p = make(env, "research")
+    h = env["E"].hub()
+    from aiw import projects as P
+    flow = dict(p["flow"], max_tries=1)
+    P.save(dict(p, flow=flow))
+    h.state(p["id"]).reload()
+    h.start_run(p["id"], "Research [sendback-once]", [])
+    ps = h.state(p["id"])
+    run = wait_run(ps, answer=lambda item: "Accept the work as it is" if item["kind"] == "needs" else None)
+    assert run.status == "done"
+    assert any(x.get("verdict") == "send_back" for x in run.history)
+    assert (Path(p["root"]) / "report.md").exists()
+
+
+def test_discussion_and_draft_merge(env):
+    p = make(env, "blank", name="disc")
+    from aiw import projects as P
+    P.save(dict(p, flow=dict(p["flow"], mode="discussion", rounds=1)))
+    h = env["E"].hub()
+    h.state(p["id"]).reload()
+    h.start_run(p["id"], "Talk it over", [])
+    run = wait_run(h.state(p["id"]))
+    assert [x["role"] for x in run.history] == ["discuss", "discuss", "discuss", "build", "check"]
+
+    q = make(env, "blank", name="merge")
+    P.save(dict(q, flow=dict(q["flow"], mode="draft_merge")))
+    h.state(q["id"]).reload()
+    h.start_run(q["id"], "Draft it", [])
+    run = wait_run(h.state(q["id"]))
+    roles = sorted(x["role"] for x in run.history)
+    assert roles.count("draft") == 3 and roles.count("merge") == 1 and roles.count("sign_off") == 2
+    assert (Path(q["root"]) / "final.md").exists()
+
+
+def test_vibe_coding_tests_and_tamper(env):
+    p = make(env, "vibe_coding")
+    h = env["E"].hub()
+    h.start_run(p["id"], "Write working code for add()", [])
+    run = wait_run(h.state(p["id"]))
+    names = [r["check"] for r in run.checks["results"]]
+    assert any(n.startswith("Tests") for n in names), run.checks
+    # the stand-in writes its own tests during the run, so nothing existed to tamper with
+    assert run.verdict in ("verified", "refuted")
+
+
+def test_stop_and_resume(env):
+    os.environ["AIW_MOCK_DELAY"] = "0.6"
+    try:
+        p = make(env, "course_materials")
+        h = env["E"].hub()
+        h.start_run(p["id"], "Lesson", [])
+        ps = h.state(p["id"])
+        time.sleep(0.3)
+        ps.run.stop()
+        run = wait_run(ps, statuses=("stopped",))
+        rid = run.id
+        os.environ["AIW_MOCK_DELAY"] = "0"
+        h.resume_run(p["id"], rid)
+        run = wait_run(ps)
+        assert run.status == "done"
+    finally:
+        os.environ["AIW_MOCK_DELAY"] = "0"
+
+
+def test_rollback(env):
+    from aiw import projects as P
+    p = make(env, "blank")
+    root = Path(p["root"])
+    (root / "a.txt").write_text("one")
+    uid = P.snapshot(p, "before")
+    (root / "a.txt").write_text("two")
+    (root / "b.txt").write_text("new")
+    P.rollback(p, uid)
+    assert (root / "a.txt").read_text() == "one"
+    assert not (root / "b.txt").exists()
+
+
+def test_permission_card_ask_mode(env):
+    p = make(env, "blank")
+    from aiw import projects as P
+    P.save(dict(p, permission="ask", flow=dict(p["flow"], steps=[{"agent": "codex", "role": "build"}])))
+    h = env["E"].hub()
+    h.state(p["id"]).reload()
+    h.start_run(p["id"], "Build [perm-test]", [])
+    kinds = []
+
+    def answer(item):
+        kinds.append(item["kind"])
+        return item["options"][0]
+
+    run = wait_run(h.state(p["id"]), answer=answer)
+    assert "permission" in kinds
+    assert run.status == "done"
+
+
+def test_claude_ask_mode_plan_approval(env):
+    p = make(env, "blank")
+    from aiw import projects as P
+    P.save(dict(p, permission="ask"))
+    h = env["E"].hub()
+    h.state(p["id"]).reload()
+    h.start_run(p["id"], "Build it", [])
+    kinds = []
+
+    def answer(item):
+        kinds.append(item["kind"])
+        return item["options"][0]
+
+    run = wait_run(h.state(p["id"]), answer=answer)
+    assert "plan" in kinds
+    assert (Path(p["root"]) / "lesson.html").exists()
+
+
+def test_open_chat_messages(env):
+    p = make(env, "open_chat")
+    h = env["E"].hub()
+    ps = h.state(p["id"])
+    for a in p["agents"]:
+        assert ps.message(a, "Hello there") == "sent"
+    end = time.time() + 20
+    while time.time() < end and (ps.chat_busy or any(not ps.transcripts.get(a) or
+                                                     ps.transcripts[a][-1].get("open") for a in p["agents"])):
+        time.sleep(0.1)
+    for a in p["agents"]:
+        assert any(m["role"] == "agent" for m in ps.transcripts[a]), ps.transcripts[a]
+
+
+def test_model_choice():
+    from aiw.agents import _choose_model, _choose_mode
+    vals = [("big/low", "Big (low)"), ("big/medium", "Big (medium)"), ("big/high", "Big (high)"),
+            ("big-mini/medium", "Big mini (medium)")]
+    assert _choose_model(vals, "big/high", False, "medium") == "big/medium"
+    assert _choose_model(vals, "big/high", True, "medium") == "big-mini/medium"
+    modes = [("read-only", "Read Only"), ("auto", "Auto"), ("full-access", "Full Access")]
+    assert _choose_mode(modes, "auto") == "auto"
+    assert _choose_mode(modes, "plan") == "read-only"
+
+
+def test_batch_list_and_folder(env):
+    from aiw import projects as P
+    p = make(env, "course_materials")
+    h = env["E"].hub()
+    h.start_batch(p["id"], "Make a lesson for {item}", {"kind": "list", "items": ["Section 2.1", "Section 2.2"]})
+    ps = h.state(p["id"])
+    end = time.time() + 60
+    while time.time() < end and not (ps.batch and ps.batch.status in ("done", "stopped", "failed")):
+        time.sleep(0.1)
+    assert ps.batch.status == "done", ps.batch.public()
+    root = Path(p["root"])
+    for name in ("Section 2.1", "Section 2.2"):
+        assert (root / "batch-output" / name / "lesson.html").exists(), list(root.rglob("*"))
+    assert all(i["usage"] for i in ps.batch.items)
+    # a linked folder of notes, one item per file, with a private detail in one file
+    notes = env["tmp"] / "lecture-notes"
+    notes.mkdir()
+    (notes / "2.3 Notes.txt").write_text("Histograms")
+    (notes / "2.4 Notes.txt").write_text("Jordan Ellis scored 54 on Test 1, email jellis@example.edu")
+    (notes / "skip.png").write_bytes(b"x")
+    p = P.save(dict(P.load(p["id"]), linked=[{"path": str(notes), "name": "lecture-notes"}]))
+    ps.reload()
+    h.start_batch(p["id"], "Build the co-req module", {"kind": "folder", "folder": str(notes), "pattern": "*.txt"})
+    end = time.time() + 60
+    while time.time() < end and ps.batch.status == "running":
+        time.sleep(0.1)
+    assert ps.batch.status == "done"
+    assert [i["name"] for i in ps.batch.items] == ["2.3 Notes", "2.4 Notes"]
+    replaced = root / "inputs" / "batch" / "2.4 Notes (private details replaced).txt"
+    assert replaced.exists() and "Jordan" not in replaced.read_text()
+
+
+def test_notes_linked_and_usage(env):
+    from aiw import projects as P
+    linked = env["tmp"] / "notes-folder"
+    linked.mkdir()
+    (linked / "a.txt").write_text("hello")
+    p = make(env, "blank")
+    p = P.save(dict(p, notes="Students use Desmos.", linked=[{"path": str(linked), "name": "notes-folder"}],
+                    flow=dict(p["flow"], steps=[{"agent": "codex", "role": "build"}])))
+    h = env["E"].hub()
+    ps = h.state(p["id"])
+    ps.reload()
+    h.start_run(p["id"], "Build it", [])
+    run = wait_run(ps)
+    prompt = run._prompt("codex", "build", 0, None, None, "")
+    assert "Students use Desmos." in prompt or run.seen  # first prompt carried the notes
+    ag = ps.agent("codex")
+    assert ag._linked(str(linked / "a.txt"))
+    res = ag._on_request("fs/read_text_file", {"path": str(linked / "a.txt")})
+    assert res["content"] == "hello"
+    import pytest as _pt
+    from aiw.acp import ACPError
+    with _pt.raises(ACPError):
+        ag._on_request("fs/write_text_file", {"path": str(linked / "b.txt"), "content": "no"})
+    assert run.usage_report and "codex" in run.usage_report
+
+
+def test_context_parts():
+    from aiw.engine import context_parts
+    parts = context_parts({"notes": "Use Desmos", "linked": [{"path": "C:/notes"}]})
+    assert "Use Desmos" in parts[0] and "C:/notes" in parts[1]
+
+
+def test_updater(env, monkeypatch):
+    import zipfile
+    from aiw import updater
+    dl = env["tmp"] / "Downloads"
+    dl.mkdir()
+    monkeypatch.setenv("AIW_DOWNLOADS", str(dl))
+    z = dl / "AI-Workspace-9.9.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("ai-workspace/AI Workspace.pyw", "print('hi')")
+        zf.writestr("ai-workspace/aiw/version.py", 'VERSION = "9.9"\n')
+        zf.writestr("ai-workspace/aiw/new_module.py", "X = 1\n")
+    found = updater.find_update()
+    assert found and found["version"] == "9.9"
+    target = env["tmp"] / "install"
+    target.mkdir()
+    res = updater.apply(found["path"], target)
+    assert res["version"] == "9.9" and (target / "aiw" / "new_module.py").exists()

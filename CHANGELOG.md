@@ -1,0 +1,22 @@
+# Changelog
+
+## 1.1
+
+- Batch runs: one run for each file in a linked folder or each line of a list
+- Linked folders (read only) and project notes
+- Usage per run and per batch
+- GitHub Copilot as an optional fourth AI
+- One-click updates from a downloaded release zip
+- Sign-in buttons for each AI in Settings
+- Course site content template now covers D2L Brightspace, Canvas, Moodle and Blackboard
+- Top bar fits laptop-width windows
+
+## 1.0
+
+- First release of AI Workspace, replacing AI Lab
+- Side-by-side panels for Claude Code, Codex and Antigravity
+- Relay, discussion, draft and merge, and open chat flows with a flow builder
+- Privacy check before every prompt, undo points, app checks with proof
+- Usage left for each AI, lighter-model switch and automatic handoff
+- Templates, Word copies, Gmail notice, Outlook email drafts and practice mode
+- Python installer that works with Smart App Control on

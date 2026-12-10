@@ -1,0 +1,65 @@
+"""Clicks through the window with the stand-in AIs and saves screenshots. Usage: python ui_walkthrough.py URL OUTDIR"""
+import sys
+import time
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+URL, OUT = sys.argv[1], Path(sys.argv[2])
+OUT.mkdir(parents=True, exist_ok=True)
+errors = []
+
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    pg = b.new_page(viewport={"width": 1600, "height": 1000})
+    pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(URL)
+    pg.wait_for_selector("#npName")
+    pg.screenshot(path=str(OUT / "01-new-project.png"))
+    pg.fill("#npName", "Statistics review 2.1")
+    pg.click("#npCreate")
+    pg.wait_for_selector("#req")
+    pg.screenshot(path=str(OUT / "02-workspace-empty.png"))
+    pg.fill("#req", "Make a lesson on frequency tables for Jordan Ellis who scored 54 on Test 1 [sendback-once] [choice-test]")
+    pg.click("#runBtn")
+    pg.wait_for_selector("#dlg[open]")
+    pg.screenshot(path=str(OUT / "03-privacy.png"))
+    pg.click("#pvSend")
+    # answer the choice card when it shows up
+    pg.wait_for_selector(".cardq [data-answer]", timeout=30000)
+    time.sleep(0.5)
+    pg.screenshot(path=str(OUT / "04-running-choice.png"))
+    pg.click(".cardq [data-answer]")
+    pg.wait_for_selector(".banner .pill.ok", timeout=60000)
+    time.sleep(1)
+    pg.screenshot(path=str(OUT / "05-done.png"), full_page=True)
+    pg.click("button.link[data-go=flow]")
+    pg.wait_for_selector("#fbSave")
+    pg.screenshot(path=str(OUT / "06-flow.png"), full_page=True)
+    pg.click("button.link[data-go=files]")
+    pg.wait_for_selector(".flist [data-f]")
+    pg.click(".flist [data-f='lesson.html']")
+    time.sleep(1)
+    pg.screenshot(path=str(OUT / "07-files.png"), full_page=True)
+    pg.click("button.link[data-go=usage]")
+    pg.wait_for_selector("#usRefresh")
+    pg.screenshot(path=str(OUT / "08-usage.png"), full_page=True)
+    pg.click("button.link[data-go=settings]")
+    pg.wait_for_selector("#sTest")
+    pg.click("#sTest")
+    pg.wait_for_selector("table.simple")
+    pg.screenshot(path=str(OUT / "09-settings.png"), full_page=True)
+    # open chat project
+    pg.click("button[data-go=new]")
+    pg.fill("#npName", "Quick questions")
+    pg.click("[data-t=open_chat]")
+    pg.fill("#npName", "Quick questions")
+    pg.click("#npCreate")
+    pg.wait_for_selector("#askAll")
+    pg.fill("#askAll", "What is a frequency table?")
+    pg.click("#askAllBtn")
+    time.sleep(3)
+    pg.screenshot(path=str(OUT / "10-open-chat.png"))
+    b.close()
+print("console errors:", errors)

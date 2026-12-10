@@ -1,86 +1,121 @@
-AI LAB  (ChatGPT + Claude + one Gemini review)
+AI WORKSPACE 1.1
+================
 
-Open it: double-click the "AI Lab" icon on your desktop.
+What it is
+----------
+A window where Claude Code, Codex and Antigravity work side by side on any project:
+course materials, research, vibe coding, email drafts, course site content, or anything else.
+They run on the plans you already pay for. No API keys, no extra fees.
+AI Workspace replaces the older AI Lab. If you have AI Lab installed, it is not changed.
 
-What happens when you press Start
-  The steps run in the order shown under "Order of steps". The standard order is:
-  1. Gemini researches (live Google search).
-  2. ChatGPT checks Gemini's research and adds what is missing.
-  3. Claude builds the files: a Word document and an interactive web page (or whichever you picked).
-  4. The program scans the files for accessibility problems (automatic, uses nothing).
-  5. ChatGPT reviews accuracy and accessibility.
-  6. Claude fixes what the review found, then the program scans again.
-  Whoever does a later step checks the earlier one. The scan runs after every build and every fix.
+Install
+-------
+1. Unzip the folder anywhere (Downloads is fine).
+2. Open the unzipped ai-workspace folder in File Explorer.
+3. Click the address bar at the top, type  cmd  and press Enter.
+4. In the black window, type  py -3 install.py  and press Enter.
+   It copies the program to C:\ai-workspace, adds what it needs, makes a desktop
+   shortcut, and checks the three AIs.
+5. Sign in once to each AI if you haven't (the installer shows how).
 
-Changing the order
-  Press "Edit steps". For each step pick the AI and the job: Research, Check and extend the research,
-  Build the files, Review accuracy and accessibility, Review accessibility, Review accuracy,
-  Review as a student would read it, Custom review (you type what it should look for), or Apply fixes.
-  Use Up, Down, Remove and Add a step. Press "Save" to keep an order under a name, or "Save and make default"
-  so it loads each time. Rules: exactly one Build step, reviews come after the build, fixes come after a review.
-  Built-in orders: Standard, Extra accessibility check, Fast (no Gemini), Previous order.
-  More steps use more of your allowances and take longer. Gemini steps are skipped if Gemini is not working.
+Why Python and not a PowerShell installer: Windows Smart App Control blocks unsigned
+PowerShell scripts, and Microsoft gives no way to allow just one. Python is signed,
+so its installer runs. Don't turn Smart App Control off to get around this: once it's
+off, Windows can't turn it back on without a reinstall.
 
-Usage
-  Every run writes usage-report.md: an estimate of what each AI and each step used (about 4 characters per token).
-  The Usage button shows the estimate for the last 5 hours, 24 hours and 7 days, and opens Claude's and ChatGPT's own
-  usage screens (type /usage in Claude, /status in ChatGPT) to see your real allowance. Gemini has no official way.
-  The estimate is lower than real plan use. Use it to compare steps and runs.
+Updates
+-------
+You only run install.py once. For later versions, download the new AI Workspace zip
+into your Downloads folder. The app notices it and shows "Install update" at the top.
+Press it, and AI Workspace closes and reopens on the new version. Your projects and
+settings are kept. (Settings > Version and updates can also install from any zip.)
+There is no .exe because Smart App Control blocks unsigned programs. Python is signed,
+so this way works with Smart App Control on.
 
-Choosing the Gemini model
-  Press "Gemini model". The window lists the models your Gemini tool reports (the same list as typing "agy models").
-  Type the exact name of the one you want, such as the Argon entry, and press Save and test.
-  The run log (log.txt) shows "Gemini model requested" whenever one is set. Empty means the tool's own default.
+New in 1.1
+----------
+Project notes   - one box per project with standing instructions every AI gets,
+                  like "Students use Desmos, skip hand calculations." Optional.
+Linked folders  - point a project at a folder, like your lecture notes. The AIs can
+                  read it and are told never to change it. Linking runs the privacy
+                  check and warns you about files with private details.
+Batch runs      - press Batch above the request. Pick a linked folder (one run per
+                  file) or type a list (one run per line). Write {item} in the request
+                  where each item's name goes. Each item's files are saved in
+                  batch-output, in a folder named for the item. Batches can run
+                  overnight; if one stops, press Resume batch. If an item's file has
+                  private details, the AIs get a copy with them replaced.
+Usage per run   - after each run (and each batch) you see roughly how much of each
+                  AI's 5-hour window it used. ~ means estimate; Codex can be exact.
+Copilot         - optional fourth AI. Settings > Copilot: Install, Sign in, then turn
+                  it on. Works with Copilot Free or free Copilot Pro for verified
+                  teachers on GitHub Education.
 
-Check before sending (and the local AI)
-  The box "Check my request before sending" is on by default. When you press Start:
-  - AI Lab looks for personal information in your request and files: emails, phone numbers, Social Security numbers, ID numbers,
-    dates of birth. If it finds some it warns you first. If you have no local AI and nothing is found, you never see a window.
-  - If Ollama or LM Studio is on this computer, a "Check before sending" window opens. Nothing leaves your computer.
-    It shows your request improved, with a few questions. Type answers in the boxes (all optional) and edit the request if you like.
-    Then press Start with this request. Other buttons: Keep editing in the main window, or Use my original wording.
-  - Tick "Skip this check next time" in that window, or untick the box on the main screen, to go straight to a run.
-  AI Lab picks a local AI for you. Change it with the "Local AI settings" button, which only appears when a local AI is found.
-  There you can also pick a second AI to compare. Both review your request, and you see both versions, how closely they agree,
-  and a check for numbers that were added or dropped. It takes about twice as long.
-  Other options in Local AI settings, both off by default: read attached files for names and other personal details,
-  and condense very long files so less is sent online (originals are kept in the run folder under originals_not_sent).
-  After a run, "Explain in plain language (local AI)" writes accessibility-todo.md from the scan report.
-  Small local models can be wrong. Read the improved request before you start. The personal information check is a safety net,
-  not a guarantee. Never include student records.
-  To see what AI Lab finds, open PowerShell and run:  python C:\ai-lab\localai.py
+Try it first without spending usage
+-----------------------------------
+Settings > Practice mode. Stand-in AIs answer instead of the real ones.
+Words you can put in a request to see features work:
+  [sendback-once]  the checker sends the work back once
+  [choice-test]    an AI asks you a question with buttons
+  [perm-test]      an AI asks permission
+  [limit-codex]    Codex "runs out" and its turn moves to its backup
+Turn practice mode off for real work.
 
-Where things go
-  C:\ai-lab\runs\<date>_<name>\files                   your finished files (.docx and .html)
-  C:\ai-lab\runs\<date>_<name>\accessibility-report.md the final accessibility scan
-  C:\ai-lab\runs\<date>_<name>\summary.md              one page overview and the check result
-  C:\ai-lab\runs\<date>_<name>\stages                  what each AI wrote at each step
-The window lists your files with Open buttons when a run ends.
+Everyday use
+------------
+New project > pick a template > Create.
+Type what the AIs should do, attach files if needed, press Run flow.
+- Each AI has its own panel. Type into a panel to message that AI. During a run,
+  your message is given to it at its next turn.
+- Pause, resume or stop one AI, or use Pause all and Stop all at the top.
+- Thinking level and Lighter model are on each panel. Best available model is the default.
+- Blue cards in a panel are questions or permission requests. Orange cards in the
+  middle mean the run needs you (for example, the checker sent work back 3 times).
+- If a run is stopped or the computer restarts, press Resume from last finished step.
 
-Email to your phone
-  Press Set up email once, with your Gmail address and a Google app password.
-  Then tick "Email the finished files to my Gmail when done". When a run finishes (or stops),
-  the files arrive in your inbox as attachments, so you can open them on your phone.
-  The program emails itself, so you can close the window while it runs.
+Flow builder: pick who does each step. A Check, Review or Run and test step checks
+the step before it and either approves or sends the work back (3 tries by default).
+Discussion and Draft and merge are the other two ways the AIs can work together.
+Open chat projects have no flow: ask all the AIs the same thing, then press
+"Have them respond to each other".
 
-About the accessibility checks
-  They screen against common WCAG 2.1 A and AA problems. They are NOT an ADA or WCAG conformance test.
-  The scan reads the code and cannot judge reading order, wording, or how a screen reader behaves.
-  Contrast is calculated from the colors written in the CSS. Test the final files with a keyboard
-  and a screen reader before you publish them.
+Files and undo points: preview what the AIs made, open it, roll back any AI turn,
+and see the proof from the app's own checks. Email drafts open in Outlook as unsent
+drafts. Nothing is ever sent for you.
 
-Files you can attach: PDF, Word (.docx), .txt, .md, .html, .csv, .json.
-  Press "Add files" or drag files from File Explorer onto the AI Lab window. The files box grows as you add files. If dragging does not work, the Add files button always does, and the file dnd-log.txt in C:\ai-lab says why. Folders cannot be dropped, drop the files inside.
-  Scanned PDFs (pictures of pages) cannot be read. Old .doc files: open in Word, Save As .docx.
+Usage and backups: Codex shows real numbers when Codex has saved them on this
+computer. Claude and Antigravity don't let outside apps read usage, so those are
+estimates (marked ~). Type the real number from the official page under "Set from
+official page" and the estimate learns from it. If an AI runs out during a run,
+its turn moves to the backup you pick.
 
-If a run stops
-  Press "Retry from where it stopped". Finished steps are kept, so nothing is redone.
-  Usage limit message: wait for your plan to reset, then Retry.
-  Not signed in message: open PowerShell, type  claude.cmd  (or  codex.cmd login ), sign in, then Retry.
-  Button "Check sign-ins" in the window tests all three quickly.
+Privacy check: before anything goes to an AI, the app looks for names next to
+grades, email addresses, phone numbers and ID numbers, and lets you remove or
+replace them. It is a pattern check, not a guarantee. It only checks what you type
+and attach, not files that are already in the project folder.
 
-Costs
-  The tools sign in with your subscriptions. API keys on the computer are hidden from them so nothing is billed per use.
-  Each run uses your plan allowances. Gemini uses the most. Turn it off for small jobs.
+Permissions (set per project):
+  On their own  - AIs create files, run commands and install tools in the project
+                  folder without asking. Undo points let you roll anything back.
+  Ask me first  - Claude shows its plan for your OK; Codex and Antigravity ask
+                  permission in their panels.
+  Plan only     - read and research, no changes.
+AI Workspace only lets the AIs read and write inside the project folder, but a
+command run by an AI could still reach outside it. Keep important files elsewhere.
 
-Reinstall or update: run Install-AILab.ps1 again. It keeps your runs folder.
+Gmail notice: Settings > Gmail notice. Use a Gmail app password
+(Google Account > Security > App passwords). It is saved only on this computer.
+
+Where things are kept
+---------------------
+Program:          C:\ai-workspace
+Your projects:    Documents\AI Workspace Projects (you can pick any folder)
+Settings, undo points, run records and proof:
+                  %APPDATA%\AI Workspace   (outside the project folders, so an AI can't change them)
+
+If something goes wrong
+-----------------------
+Settings > Check installs, then Check sign-ins.
+If the window won't open, look at last-error.txt in %APPDATA%\AI Workspace.
+
+Coming later: canvas layout, phone access, scheduled flows, local AI.
