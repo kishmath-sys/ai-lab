@@ -5,6 +5,7 @@ How to run it:
   1. Open the unzipped ai-workspace folder in File Explorer.
   2. Click the address bar, type  cmd  and press Enter.
   3. Type  py -3 install.py  and press Enter.
+     If Windows says 'py' is not recognized, type  python install.py  instead.
 
 It copies the program to C:\\ai-workspace (or the folder you give it), adds what it needs,
 makes a desktop shortcut and checks the three AIs. An older AI Lab install is not touched.
@@ -54,6 +55,8 @@ def run(args, **kw):
 def copy_program():
     """Copy each file's contents into fresh files (so the copies are your own local files)."""
     count = 0
+    if HERE == TARGET.resolve():
+        return 0  # never copy a folder onto itself
     for dirpath, dirnames, filenames in os.walk(HERE):
         dirnames[:] = [d for d in dirnames if d not in SKIP]
         for name in filenames:
@@ -110,8 +113,12 @@ def main():
     version = (HERE / "aiw" / "version.py").read_text(encoding="utf-8").split('"')[1]
     print(f"Installing AI Workspace {version}")
 
-    head(f"Copying the program to {TARGET}")
-    say(f"Copied {copy_program()} files.")
+    if HERE == TARGET.resolve():
+        head(f"Program folder: {TARGET}")
+        say("Running from the install folder already, so there is nothing to copy.")
+    else:
+        head(f"Copying the program to {TARGET}")
+        say(f"Copied {copy_program()} files.")
 
     head("Python packages")
     run([sys.executable, "-m", "pip", "install", "--user", "--upgrade", "--quiet", "python-docx", "pytest"])

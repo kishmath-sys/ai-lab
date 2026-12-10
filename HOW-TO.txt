@@ -14,6 +14,7 @@ Install
 2. Open the unzipped ai-workspace folder in File Explorer.
 3. Click the address bar at the top, type  cmd  and press Enter.
 4. In the black window, type  py -3 install.py  and press Enter.
+   If it says 'py' is not recognized, type  python install.py  instead.
    It copies the program to C:\ai-workspace, adds what it needs, makes a desktop
    shortcut, and checks the three AIs.
 5. Sign in once to each AI if you haven't (the installer shows how).
