@@ -1,4 +1,4 @@
-"""Starts AI Workspace: the local server plus its own app window (Microsoft Edge in app mode)."""
+"""Starts AI Workspace: the local server plus its own app window (Chrome or Edge in app mode)."""
 import json
 import os
 import secrets
@@ -12,6 +12,7 @@ import webbrowser
 from pathlib import Path
 
 from . import server
+from . import settings as S
 from .engine import hub
 from .util import NO_WINDOW, data_dir
 
@@ -43,24 +44,44 @@ def _already_running():
     return None
 
 
-def _edge():
+BROWSERS = {
+    "chrome": ("Google", "Chrome", "Application", "chrome.exe"),
+    "edge": ("Microsoft", "Edge", "Application", "msedge.exe"),
+}
+# Each browser gets its own private profile folder for the app window. It is never signed in to any account.
+PROFILES = {"chrome": "chrome-window-profile", "edge": "window-profile"}
+
+
+def find_browser(kind):
     if os.name != "nt":
         return None
-    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
+    for base in (os.environ.get("LOCALAPPDATA"), os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
         if base:
-            p = Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+            p = Path(base).joinpath(*BROWSERS[kind])
             if p.exists():
                 return str(p)
     return None
 
 
+def pick_browser(choice, find=find_browser):
+    """Which browser opens the window. 'auto' tries Chrome, then Edge. A browser you chose by name is never
+    swapped for a different one: if it is missing, the window opens as a tab in your default browser."""
+    order = {"chrome": ["chrome"], "edge": ["edge"], "default": []}.get(choice, ["chrome", "edge"])
+    for kind in order:
+        exe = find(kind)
+        if exe:
+            return kind, exe
+    return None, None
+
+
 def open_window(url):
     """Open the app in its own window. Returns the window's process when it can be watched."""
-    edge = _edge()
-    if edge:
-        profile = data_dir() / "window-profile"
-        return subprocess.Popen([edge, f"--app={url}", f"--user-data-dir={profile}", "--window-size=1600,1000",
-                                 "--no-first-run", "--disable-features=Translate"], creationflags=NO_WINDOW)
+    kind, exe = pick_browser(S.load().get("window_browser", "auto"))
+    if exe:
+        profile = data_dir() / PROFILES[kind]
+        return subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={profile}", "--window-size=1600,1000",
+                                 "--no-first-run", "--no-default-browser-check", "--disable-sync",
+                                 "--disable-features=Translate"], creationflags=NO_WINDOW)
     webbrowser.open(url)
     return None
 

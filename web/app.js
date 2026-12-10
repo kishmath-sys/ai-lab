@@ -836,6 +836,9 @@ function viewSettings() {
       <label class="row">Default thinking level <select id="sThink">${THINK.map(t => `<option ${s.thinking === t ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <label class="row">Stop a single AI turn after <input type="number" id="sTimeout" min="5" max="240" value="${s.turn_timeout_minutes}" style="width:80px"> minutes</label>
       <label class="col">New projects go in<input type="text" id="sDir" value="${esc(s.projects_dir)}"></label>
+      <label class="row">Open AI Workspace in <select id="sBrowser">${[["auto", "Chrome if installed, otherwise Edge"], ["chrome", "Chrome"], ["edge", "Microsoft Edge"], ["default", "My default browser, as a tab"]]
+        .map(([v, t]) => `<option value="${v}" ${(s.window_browser || "auto") === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <p class="muted small" style="margin:0">The window uses its own private browser profile that is never signed in to any account. A change takes effect the next time AI Workspace opens.</p>
       <div><button class="btn" id="sSave">Save defaults</button></div></section>
     <details class="card"><summary><b>Advanced: how each AI is started</b></summary><div class="col" style="margin-top:10px">
       ${G.st.agent_order.map(a => { const c = s.agents[a]; return `<div class="row"><b style="width:110px;color:${color(a)}">${esc(c.label)}</b>
@@ -857,7 +860,7 @@ function viewSettings() {
   $("#sTest").onclick = () => runSelftest(false);
   $("#sPing").onclick = () => runSelftest(true);
   $("#gSave").onclick = () => saveS({gmail: {address: $("#gAddr").value.trim(), app_password: $("#gPass").value.trim(), send_to: $("#gTo").value.trim()}}, "Gmail settings saved.");
-  $("#sSave").onclick = () => saveS({thinking: $("#sThink").value, turn_timeout_minutes: +$("#sTimeout").value, projects_dir: $("#sDir").value.trim()});
+  $("#sSave").onclick = () => saveS({thinking: $("#sThink").value, turn_timeout_minutes: +$("#sTimeout").value, projects_dir: $("#sDir").value.trim(), window_browser: $("#sBrowser").value});
   $("#sAgents").onclick = () => { const agents = {};
     G.st.agent_order.forEach(a => { const c = {command: document.querySelector(`[data-cmd=${a}]`).value.trim()};
       const args = document.querySelector(`[data-args=${a}]`); if (args) c.args = args.value.trim() ? args.value.trim().split(/\s+/) : [];

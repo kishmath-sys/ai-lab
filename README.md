@@ -63,7 +63,7 @@ It works for almost anything: course materials, research reports, coding project
 
 ### What you need
 
-- Windows 10 or 11
+- Windows 10 or 11, with Google Chrome or Microsoft Edge
 - [Python](https://www.python.org/downloads/) 3.10 or newer (from python.org or the Microsoft Store)
 - At least one AI subscription you already use:
   - **Claude Code** with a Claude Pro or Max plan
@@ -75,7 +75,7 @@ The installer gets Node.js, Claude Code and Codex for you if they are missing. I
 
 ### Install
 
-1. Download **AI-Workspace-1.1.zip** from the [latest release](https://github.com/kishmath-sys/ai-lab/releases/latest). You can also use the green **Code** button on this page, then **Download ZIP**.
+1. Download the **AI-Workspace** zip from the [latest release](https://github.com/kishmath-sys/ai-lab/releases/latest). You can also use the green **Code** button on this page, then **Download ZIP**.
 2. Unzip it and open the folder. Click the address bar, type `cmd` and press Enter.
 3. Type `py -3 install.py` and press Enter. If Windows says `'py' is not recognized`, type `python install.py` instead.
 
@@ -113,7 +113,7 @@ flowchart LR
     F --> G[Files and proof<br/>in your project folder]
 ```
 
-AI Workspace is a small app that runs on your computer. A Python server listens only on your own machine (127.0.0.1, with a private token), and the window is an Edge app window. It starts each AI's official command-line tool and talks to it through the open [Agent Client Protocol](https://agentclientprotocol.com) (Codex through codex-acp, Antigravity through `agy acp`, Copilot through `copilot --acp`) or through Claude Code's own streaming mode.
+AI Workspace is a small app that runs on your computer. A Python server listens only on your own machine (127.0.0.1, with a private token), and the window opens as its own app window in Chrome, or Edge if Chrome isn't installed. That window uses a private browser profile that is never signed in to any account. It starts each AI's official command-line tool and talks to it through the open [Agent Client Protocol](https://agentclientprotocol.com) (Codex through codex-acp, Antigravity through `agy acp`, Copilot through `copilot --acp`) or through Claude Code's own streaming mode.
 
 Because those official tools sign in with your own subscriptions, there are no API keys and nothing is billed per use. AI Workspace removes API key settings from each tool's environment before starting it, so a stray key cannot cause charges. You can pick any order of AIs and steps; the diagram shows the default relay.
 

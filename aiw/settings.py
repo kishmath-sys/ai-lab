@@ -51,6 +51,7 @@ DEFAULTS = {
     "gmail": {"address": "", "app_password": "", "send_to": ""},
     "presets": {},
     "turn_timeout_minutes": 45,
+    "window_browser": "auto",
 }
 
 

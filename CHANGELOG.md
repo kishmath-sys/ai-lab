@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1
+
+- The window now opens in Chrome when it is installed, and Edge otherwise
+- New setting: choose Chrome, Edge or your default browser (Settings, Defaults)
+- The window's browser profile has sync turned off and is never signed in to an account
+- Installer is safe to run from its own folder, and mentions `python install.py` when `py` is missing
+
 ## 1.1
 
 - Batch runs: one run for each file in a linked folder or each line of a list

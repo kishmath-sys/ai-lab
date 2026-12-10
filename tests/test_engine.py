@@ -304,3 +304,16 @@ def test_updater(env, monkeypatch):
     target.mkdir()
     res = updater.apply(found["path"], target)
     assert res["version"] == "9.9" and (target / "aiw" / "new_module.py").exists()
+
+
+def test_pick_browser():
+    from aiw.app import pick_browser
+    both = lambda k: f"C:/{k}.exe"
+    edge_only = lambda k: "C:/edge.exe" if k == "edge" else None
+    none = lambda k: None
+    assert pick_browser("auto", both) == ("chrome", "C:/chrome.exe")
+    assert pick_browser("auto", edge_only) == ("edge", "C:/edge.exe")
+    assert pick_browser("chrome", edge_only) == (None, None)  # never swaps a named browser for Edge
+    assert pick_browser("edge", both) == ("edge", "C:/edge.exe")
+    assert pick_browser("default", both) == (None, None)
+    assert pick_browser("auto", none) == (None, None)
