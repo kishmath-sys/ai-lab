@@ -103,3 +103,7 @@ table.simple{border-collapse:collapse;width:100%}table.simple th,table.simple td
 .toast div{background:var(--text);color:#fff;padding:10px 14px;border-radius:10px;box-shadow:0 6px 18px rgba(0,0,0,.2)}
 @media (max-width:1560px){header.top .lbl{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}header.top #pauseAll,header.top #stopAll,header.top #resumeAll{padding:0 12px}header.top .chips .chip{padding-left:10px;padding-right:10px}}
 @media (max-width:700px){nav.side{border-right:0;border-bottom:1px solid var(--line)}.panel{max-height:none}}
+
+#reqCard{transition:outline-color .12s}
+#reqCard.dropping{outline:3px dashed var(--accent);outline-offset:4px;background:var(--accent-soft)}
+.att-thumb{width:44px;height:44px;object-fit:cover;border-radius:6px;border:1px solid var(--line)}

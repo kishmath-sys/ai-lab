@@ -155,8 +155,14 @@ def extract_text(path):
     return None
 
 
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic"}
+
+
 def scan_attachment(path):
     text = extract_text(path)
+    if text is None and Path(path).suffix.lower() in IMAGE_EXT:
+        return {"name": Path(path).name, "scannable": False, "image": True, "findings": [],
+                "summary": "Images can't be checked for private details. Look at it before you send it."}
     if text is None:
         return {"name": Path(path).name, "scannable": False, "findings": [],
                 "summary": "This kind of file can't be checked. Send it only if you know it has no private details."}

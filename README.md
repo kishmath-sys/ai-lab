@@ -32,6 +32,7 @@ It works for almost anything: course materials, research reports, coding project
 | **They check each other** | The checker can send work back. The app also runs its own checks (files made, accessibility scan, tests) and keeps the proof |
 | **Templates** | Course materials, research, vibe coding, open chat, email drafting, course site content (D2L Brightspace, Canvas, Moodle, Blackboard), blank |
 | **Privacy check** | Before every prompt, finds names near grades, emails, phone numbers and ID numbers so you can remove or replace them. Runs only on your computer |
+| **Drag and drop** | Drop files or images onto the request box, paste a screenshot with Ctrl+V, or drop a folder to link it |
 | **Batch runs** | One run for each file in a folder or each line of a list, each saved in its own folder |
 | **Linked folders and notes** | Give a project read-only access to a folder, and standing instructions every AI follows |
 | **Usage awareness** | Usage left for each AI, usage per run, a lighter-model switch, and automatic handoff to a backup AI when one runs low |

@@ -1,5 +1,5 @@
-AI WORKSPACE 1.1.1
-==================
+AI WORKSPACE 1.2
+================
 
 What it is
 ----------
@@ -32,6 +32,16 @@ Press it, and AI Workspace closes and reopens on the new version. Your projects 
 settings are kept. (Settings > Version and updates can also install from any zip.)
 There is no .exe because Smart App Control blocks unsigned programs. Python is signed,
 so this way works with Smart App Control on.
+
+New in 1.2
+----------
+Drag and drop   - drag files or images from File Explorer onto the request box to
+                  attach them. Or copy a screenshot and press Ctrl+V. Dropping a
+                  folder offers to link it. In open chat, attached files go with
+                  your next message. Images can't be checked for private details,
+                  so the privacy check asks you to look them over.
+Chrome          - the window opens in Chrome when it is installed. Choose Chrome,
+                  Edge or your default browser in Settings, Defaults.
 
 New in 1.1
 ----------

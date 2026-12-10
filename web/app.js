@@ -57,6 +57,7 @@ async function boot() {
   render();
   connect();
   checkUpdate(); setInterval(checkUpdate, 120000);
+  setupDropAndPaste();
 }
 async function checkUpdate() {
   try { const r = await api("/api/update/check"); G.update = r.update; renderUpdateBanner(); } catch (e) { /* offline is fine */ }
@@ -299,7 +300,12 @@ function renderRequest() {
       <input id="askAll" type="text" style="flex:1;min-height:44px" placeholder="Ask every AI the same thing" value="${esc(G.chatText)}">
       <button class="btn primary" id="askAllBtn">Send to all</button>
       <button class="btn" id="discussBtn" title="Each AI reads the others' latest answers and responds">Have them respond to each other</button></div>
-      <p class="muted small" style="margin:6px 0 0">Or type into one AI's panel to talk to it alone.</p>`;
+      <p class="muted small" style="margin:6px 0 0">Or type into one AI's panel to talk to it alone.</p>
+      <ul class="plain col" id="atts" style="margin-top:8px;gap:6px"></ul>
+      <div class="row" style="margin-top:8px"><label class="btn small" for="fileIn">Attach files</label><input id="fileIn" type="file" multiple class="sr">
+        <span class="muted small">${DROP_HINT} Files go with your next message.</span></div>`;
+    $("#fileIn").onchange = e => guard(() => addFiles([...e.target.files]));
+    renderAttachments();
     $("#askAll").oninput = e => G.chatText = e.target.value;
     $("#discussBtn").onclick = () => guard(async () => {
       const last = {};
@@ -335,7 +341,7 @@ function renderRequest() {
       <div class="row"><button class="btn small" id="bPreview">Preview items</button><span class="muted small" id="bCount">Each item's files go in batch-output, in a folder named for the item.</span></div>
     </fieldset>` : `<ul class="plain col" id="atts" style="margin-top:8px;gap:6px"></ul>`}
     <div class="row" style="margin-top:10px">
-      ${batch ? "" : `<label class="btn" for="fileIn">Attach files</label><input id="fileIn" type="file" multiple class="sr">`}
+      ${batch ? "" : `<label class="btn" for="fileIn">Attach files</label><input id="fileIn" type="file" multiple class="sr"><span class="muted small">${DROP_HINT}</span>`}
       <span class="muted small">Flow: ${esc(flowSummary(p.flow))}</span>
       <div class="grow"></div>
       <button class="btn primary" id="runBtn">${batch ? "Run batch" : "Run flow"}</button></div>`;
@@ -351,7 +357,7 @@ function renderRequest() {
       const r = await api(`/api/project/${G.pid}/batch_preview`, {source: batchSource()});
       $("#bCount").textContent = `${r.items.length} item${r.items.length === 1 ? "" : "s"}: ${r.items.slice(0, 8).map(i => i.name).join(", ")}${r.items.length > 8 ? ", ..." : ""}`; });
   } else {
-    $("#fileIn").onchange = e => guard(() => uploadFiles(e.target.files));
+    $("#fileIn").onchange = e => guard(() => addFiles([...e.target.files]));
     renderAttachments();
   }
 }
@@ -377,16 +383,70 @@ async function startBatch() {
 }
 function renderAttachments() {
   const ul = $("#atts"); if (!ul) return;
-  ul.innerHTML = G.uploads.map((u, i) => `<li class="row"><b>${esc(u.name)}</b><span class="muted small">${esc(u.scan.summary)}</span>
-    <button class="btn small" data-rm="${i}">Remove</button></li>`).join("");
+  ul.innerHTML = G.uploads.map((u, i) => `<li class="row">${u.preview ? `<img class="att-thumb" src="${u.preview}" alt="">` : ""}<b>${esc(u.name)}</b>
+    <span class="muted small">${esc(u.scan.summary)}</span>
+    <button class="btn small" data-rm="${i}" aria-label="Remove ${esc(u.name)}">Remove</button></li>`).join("");
   ul.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { G.uploads.splice(+b.dataset.rm, 1); renderAttachments(); });
 }
-async function uploadFiles(list) {
-  for (const f of list) {
-    const data = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result.split(",")[1]); r.onerror = rej; r.readAsDataURL(f); });
-    G.uploads.push(await api("/api/upload", {name: f.name, data}));
+const DROP_HINT = "You can also drag files here or paste a screenshot with Ctrl+V.";
+const MAX_FILES = 20, MAX_MB = 50;
+async function addFiles(list) {
+  if (!list.length) return;
+  const big = list.filter(f => f.size > MAX_MB * 1024 * 1024);
+  let ok = list.filter(f => f.size <= MAX_MB * 1024 * 1024);
+  if (ok.length > MAX_FILES) { toast(`Only the first ${MAX_FILES} files were added. Link the folder to give the AIs more.`); ok = ok.slice(0, MAX_FILES); }
+  if (big.length) toast(`Skipped ${big.map(f => f.name).join(", ")}: files over ${MAX_MB} MB are too big to attach. Link its folder instead.`, 9000);
+  for (const f of ok) {
+    const url = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
+    const up = await api("/api/upload", {name: f.name, data: url.split(",")[1]});
+    if ((f.type || "").startsWith("image/") && f.size < 8 * 1024 * 1024) up.preview = url;
+    G.uploads.push(up);
   }
   renderAttachments();
+  if (ok.length && active()) toast(`Attached ${ok.length === 1 ? ok[0].name : ok.length + " files"}. ${ok.length === 1 ? "It goes" : "They go"} with your next request.`);
+}
+function pastedName(f, i) {
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  const ext = ({"image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"})[f.type] || (f.name.split(".").pop() || "png");
+  return `pasted-image-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${i ? "-" + (i + 1) : ""}.${ext}`;
+}
+function setupDropAndPaste() {
+  const hasFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
+  const card = () => G.view === "workspace" ? $("#reqCard") : null;
+  let depth = 0;
+  const clear = () => { depth = 0; card()?.classList.remove("dropping"); };
+  window.addEventListener("dragenter", e => { if (!hasFiles(e)) return; depth++; card()?.classList.add("dropping"); }, true);
+  window.addEventListener("dragleave", e => { if (!hasFiles(e)) return; if (--depth <= 0) clear(); }, true);
+  window.addEventListener("dragover", e => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = card() ? "copy" : "none"; }, true);
+  window.addEventListener("drop", e => {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); clear();  // never let the browser open the file in place of the app
+    if (!card()) { toast("Open a project, then drop files into it."); return; }
+    // Read everything now: the browser empties the drop data once this handler returns.
+    const items = [...(e.dataTransfer.items || [])].filter(i => i.kind === "file");
+    const entries = items.map(i => (i.webkitGetAsEntry ? i.webkitGetAsEntry() : null));
+    const files = [...e.dataTransfer.files].filter((f, i) => !(entries[i] && entries[i].isDirectory));
+    const folders = entries.filter(en => en && en.isDirectory).map(en => en.name);
+    guard(() => handleDropped(files, folders));
+  }, true);
+  window.addEventListener("paste", e => {
+    if (!card()) return;
+    const files = [...(e.clipboardData?.files || [])];
+    if (!files.length) return;  // plain text pastes as usual
+    e.preventDefault();
+    const named = files.map((f, i) => (!f.name || /^image\.\w+$/i.test(f.name)) ? new File([f], pastedName(f, i), {type: f.type}) : f);
+    guard(() => handleDropped(named, []));
+  });
+}
+async function handleDropped(files, folders) {
+  if (folders.length) {
+    if (confirm(`Link the folder "${folders[0]}" to this project? The AIs can read it but are told never to change it.\n\nWindows will ask you to pick the folder once, because the browser can't see where it is saved.`)) await linkFolder();
+  }
+  if (!files.length) return;
+  if (proj().flow.mode !== "chat" && G.runMode === "batch" && !active()) {
+    toast("Batch runs take their files from a linked folder or a list. Switch to Run once to attach files."); return;
+  }
+  await addFiles(files);
 }
 function flowSummary(f) {
   if (f.mode === "discussion") return `Discussion, ${f.rounds} rounds, then ${label(f.builder)} builds`;
@@ -412,14 +472,22 @@ async function startRun() {
   renderRequest();
 }
 async function sendMessage(agent, text) {
-  text = (text || "").trim(); if (!text) return false;
+  text = (text || "").trim();
+  const ups = proj().flow.mode === "chat" ? G.uploads : [];
+  if (!text && ups.length) text = ups.length === 1 ? "Please take a look at the attached file." : "Please take a look at the attached files.";
+  if (!text) return false;
   return await guard(async () => {
-    let decisions = {};
+    let decisions = {}, attachments = ups.map(u => ({id: u.id, decision: "keep"})), always = null;
     if (proj().addons.privacy) {
       const {findings} = await api("/api/privacy/scan", {text});
-      if (findings.length) { const res = await privacyDialog(text, findings, []); if (!res) return false; decisions = res.decisions; }
+      const flagged = ups.filter(u => !u.scan.scannable || u.scan.findings.length);
+      if (findings.length || flagged.length) {
+        const res = await privacyDialog(text, findings, ups); if (!res) return false;
+        ({decisions} = res); if (res.attachments) attachments = res.attachments; if (res.always !== undefined) always = res.always;
+      }
     }
-    await api(`/api/project/${G.pid}/message`, {agent, text, decisions});
+    await api(`/api/project/${G.pid}/message`, {agent, text, decisions, attachments, always_replace_names: always});
+    if (ups.length) { G.uploads = []; renderAttachments(); }
     return true;
   });
 }

@@ -1,7 +1,12 @@
 # Changelog
 
-## 1.1.1
+## 1.2
 
+- Drag and drop files or images onto the request box to attach them
+- Paste a screenshot with Ctrl+V to attach it
+- Drop a folder to link it to the project
+- Open chat can now take attachments: they go with your next message
+- Image previews in the attachment list, and the privacy check reminds you to look over images, since it can't read them
 - The window now opens in Chrome when it is installed, and Edge otherwise
 - New setting: choose Chrome, Edge or your default browser (Settings, Defaults)
 - The window's browser profile has sync turned off and is never signed in to an account
