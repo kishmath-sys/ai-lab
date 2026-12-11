@@ -23,6 +23,8 @@ def parse(v):
 
 
 def downloads_dir():
+    if os.environ.get("AIW_DOWNLOADS"):  # set by tests, or to watch a different folder
+        return Path(os.environ["AIW_DOWNLOADS"])
     if os.name == "nt":
         try:
             import ctypes
@@ -42,7 +44,7 @@ def downloads_dir():
                 return path
         except (AttributeError, OSError, ValueError):
             pass
-    return Path(os.environ.get("AIW_DOWNLOADS") or (Path.home() / "Downloads"))
+    return Path.home() / "Downloads"
 
 
 def zip_version(path):

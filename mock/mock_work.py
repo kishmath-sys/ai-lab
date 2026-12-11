@@ -6,6 +6,10 @@ Special words you can put in a request to try things out:
   [limit-codex]    Codex acts as if it ran out of usage (also [limit-claude], [limit-antigravity])
   [perm-test]      the ACP stand-ins ask permission once
   [redo-once]      in team mode, the leader sends task 1 back once
+  [no-verdict]     the first check gives no verdict (asked again, it answers)
+  [no-verdict-twice]  every check gives no verdict, so the run asks you
+  [fail-review]    in draft and merge, Antigravity's first sign-off fails
+  [file-block]     builders paste files into their reply instead of saving them
 """
 import hashlib
 import os
@@ -29,7 +33,7 @@ def once(cwd, name):
 
 
 def role_of(prompt):
-    for words, role in (("Your step: lead the team", "team_plan"), ("Your step: do your team task", "team_task"),
+    for words, role in (("You keep a short recap of this project", "recap"), ("Your step: you checked the work", "check"), ("Your step: lead the team", "team_plan"), ("Your step: do your team task", "team_task"),
                         ("Your step: combine.", "team_combine")):
         if words in prompt:
             return role
@@ -73,9 +77,16 @@ def do_work(name, prompt, cwd, write):
         def write(rel, text):  # noqa: F811 - batch items go in their own folder
             inner(f"{sub.group(1)}/{rel}", text)
     low = prompt.lower()
+    for word in ("no-verdict-twice", "no-verdict", "fail-review", "file-block"):
+        if f"[{word}]" in low:  # remember test words for later turns, which don't repeat the request
+            marker(cwd, "want-" + word).write_text("x")
+    want = lambda word: marker(cwd, "want-" + word).exists()  # noqa: E731
     if f"[limit-{name}]" in low:
         return f"You've hit your usage limit for {name}. Try again at 5:00 PM.", "limit"
     time.sleep(float(os.environ.get("AIW_MOCK_DELAY", "0.05")))
+    if role == "recap":
+        return ("# Recap\n\n## Goal\nPractice work made with stand-in AIs.\n\n## What was made\n- lesson.html\n\n"
+                "## Decisions\n- Keep it short.\n\n## Open items\n- None.\n"), None
     if role == "team_plan":
         team = re.search(r"The team is: ([^.]+)\.", prompt)
         names = [n.strip() for n in (team.group(1) if team else name).split(",")]
@@ -100,6 +111,10 @@ def do_work(name, prompt, cwd, write):
     if role == "plan":
         write("plan.md", "# Plan\n\n1. Build\n2. Check\n")
         return "Saved plan.md.", None
+    if role in ("build", "write", "fix", "merge") and want("file-block"):
+        return ("Here is the page.\n=== FILE: pasted.html ===\n<!doctype html><html lang=\"en\"><head><meta charset="
+                "\"utf-8\"><title>Pasted</title></head><body><main><h1>Pasted</h1></main></body></html>\n"
+                "=== END FILE ===\n"), None
     if role in ("build", "write", "fix", "merge"):
         if "[choice-test]" in low and role == "build" and once(cwd, "choice"):
             return "I can make this two ways.\nCHOICE: Which layout do you want? || One long page || Tabs", None
@@ -123,6 +138,10 @@ def do_work(name, prompt, cwd, write):
         write(f"drafts/{name}-draft.md", f"# Draft by {name}\n\nMy version.\n")
         return f"Saved drafts/{name}-draft.md.", None
     if role == "check":
+        if want("fail-review") and name == "antigravity" and "merged result" in low and once(cwd, "failreview"):
+            return "Could not open drafts/final.md: the file is in use by another process.", "error"
+        if want("no-verdict-twice") or (want("no-verdict") and once(cwd, "noverdict")):
+            return "I looked at the files. They seem mostly fine.", None
         if "[sendback-once]" in low and once(cwd, "sendback"):
             return "The practice item has no feedback.\n- Add feedback after the answer.\nVERDICT: SEND BACK", None
         return "Checked the files. They match the request.\nVERDICT: APPROVE", None

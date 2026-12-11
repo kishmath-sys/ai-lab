@@ -11,7 +11,8 @@ const THINK = ["low", "medium", "high"];
 const STATUS = {running: ["Working", "work"], paused: ["Paused", "warn"], needs_you: ["Needs you", "warn"],
   finishing: ["Checking", "work"], done: ["Done", "ok"], stopped: ["Stopped", "bad"], failed: ["Failed", "bad"],
   interrupted: ["Interrupted", "warn"]};
-const VERDICT = {verified: ["Verified", "ok"], refuted: ["Refuted", "bad"], unverified: ["Unverified", ""]};
+const VERDICT = {verified: ["Checks passed", "ok"], refuted: ["A check failed", "bad"], unverified: ["Not fully checked", "warn"]};
+const HIDDEN_ROLES = ["draft", "merge", "discuss", "sign_off", "team_plan", "team_task", "team_combine", "verdict"];
 
 // ------------------------------------------------------------------ helpers
 const $ = (s, r = document) => r.querySelector(s);
@@ -60,6 +61,9 @@ async function boot() {
   connect();
   checkUpdate(); setInterval(checkUpdate, 120000);
   setupDropAndPaste();
+  // The left menu stays in view below the top bar; it needs the top bar's height, which can change.
+  const setTop = () => document.documentElement.style.setProperty("--toph", ($("#top")?.offsetHeight || 64) + "px");
+  setTop(); if (window.ResizeObserver) new ResizeObserver(setTop).observe($("#top"));
 }
 async function checkUpdate() {
   try { const r = await api("/api/update/check"); G.update = r.update; renderUpdateBanner(); } catch (e) { /* offline is fine */ }
@@ -84,7 +88,7 @@ async function installUpdate(path) {
 async function loadProject(pid) {
   G.pid = pid; store.set("aiw.pid", pid);
   G.ps = await api(`/api/project/${pid}`);
-  G.uploads = []; G.files = null; G.fileSel = null; G.flow = null;
+  G.uploads = []; G.files = null; G.fileSel = null; G.flow = null; G.addonsEdit = null;
   if (G.ps.run) lastStatus["run" + G.ps.run.id] = G.ps.run.status;
   if (G.ps.batch) lastStatus["batch" + G.ps.batch.id] = G.ps.batch.status;
 }
@@ -125,6 +129,10 @@ function notifyFor(ev) {
     const key = "batch" + ev.batch.id, prev = lastStatus[key], st = ev.batch.status; lastStatus[key] = st;
     if (prev && prev !== st && nt.finished !== false && ["done", "failed"].includes(st))
       notify(`${pname(ev.pid)}: batch ${st === "done" ? "finished" : "stopped with a problem"}`, `${ev.batch.done} of ${ev.batch.total} items done.`, ev.pid);
+  } else if (ev.type === "discussion" && ev.discussion) {
+    const key = "disc" + ev.discussion.id, prev = lastStatus[key], st = ev.discussion.status; lastStatus[key] = st;
+    if (prev === "running" && st !== "running" && nt.finished !== false)
+      notify(`${pname(ev.pid)}: discussion ${st === "done" ? "finished" : "stopped"}`, discText(ev.discussion), ev.pid);
   } else if (ev.type === "pending" && ev.item && nt.needs_you !== false) {
     notify(`${label(ev.item.agent)} needs you`, `${pname(ev.pid)}: ${ev.item.title}`, ev.pid);
   }
@@ -181,6 +189,12 @@ function onEvent(ev) {
       break;
     case "settings":
       G.st.settings = ev.settings; break;
+    case "discussion":
+      if (!mine) return;
+      G.ps.discussion = ev.discussion;
+      if (G.view === "workspace") renderDisc();
+      if (ev.discussion.status !== "running") announce(discText(ev.discussion));
+      break;
     case "batch":
       if (!mine) return;
       G.ps.batch = ev.batch;
@@ -306,9 +320,10 @@ function viewWorkspace() {
     ${practice}
     <div class="row"><h2 style="margin:0;font-size:18px">${esc(p.name)}</h2>
       <span class="pill">${esc(G.st.templates[p.template]?.label || "")}</span>
-      <span class="pill">${{auto: "AIs work on their own", ask: "Ask me first", plan: "Plan only"}[p.permission]}</span>
+      <span class="pill">${{auto: "AIs work on their own", ask: "Ask me first", plan: "Plan only"}[p.permission]}${p.ask_commands && p.permission === "auto" ? ", asks before commands" : ""}</span>
       <div class="grow"></div>
-      <button class="btn small" id="openFolder">Open project folder</button></div>
+      <button class="btn small" id="openFolder">Open project folder</button>
+      <button class="btn small danger" id="removeProj">Remove project</button></div>
     <div class="row small" id="ctxRow"></div>
     <section class="card" id="reqCard" aria-label="${chat ? "Ask the AIs" : "Request"}"></section>
     <div id="runArea" class="col"></div>
@@ -320,6 +335,7 @@ function viewWorkspace() {
         <p class="sr" id="linkText"></p></div></div>` :
       `<div class="panels" id="panels">${p.agents.map(a => `<section class="panel" id="panel-${a}" aria-label="${esc(label(a))} panel"></section>`).join("")}</div>`}`;
   $("#openFolder").onclick = () => guard(() => api(`/api/project/${G.pid}/open`, {}));
+  $("#removeProj").onclick = removeProjectDialog;
   renderContext(); renderRequest(); renderRunArea();
   for (const a of p.agents) renderPanel(a, true);
   if (layout() === "canvas") setupBoard();
@@ -431,18 +447,103 @@ function setupBoard() {
     proj().agents.forEach(a => { const el = $(`#panel-${a}`); if (el) ro.observe(el); });
   }
 }
+function removeProjectDialog() {
+  const dlg = $("#dlg"); const p = proj();
+  if (active()) { toast("Stop the run in this project first."); return; }
+  dlg.innerHTML = `<div class="dh"><h2 id="dlg-title" style="margin:0">Remove ${esc(p.name)}?</h2>
+      <p class="muted" style="margin:4px 0 0">Its undo points, run records and proof are deleted either way.</p></div>
+    <div class="db"><fieldset style="border:0;margin:0;padding:0" class="col"><legend class="sr">What happens to the project folder</legend>
+      <label class="row" style="gap:10px;align-items:flex-start"><input type="radio" name="rmHow" value="list" checked><span><b>Remove it from the list only</b><br><span class="muted">The folder stays where it is: ${esc(p.root)}</span></span></label>
+      <label class="row" style="gap:10px;align-items:flex-start"><input type="radio" name="rmHow" value="recycle"><span><b>Also move its folder to the Recycle Bin</b><br><span class="muted">You can restore it from the Recycle Bin if you change your mind.</span></span></label>
+    </fieldset></div>
+    <div class="df"><div class="grow"></div><button class="btn" id="rmCancel">Cancel</button><button class="btn danger" id="rmGo">Remove project</button></div>`;
+  $("#rmCancel").onclick = () => dlg.close();
+  $("#rmGo").onclick = () => guard(async () => {
+    const recycle = dlg.querySelector("input[name=rmHow]:checked").value === "recycle";
+    const r = await api(`/api/project/${G.pid}/remove`, {recycle});
+    dlg.close();
+    await refreshState();
+    G.pid = G.st.projects[0]?.id || null; store.set("aiw.pid", G.pid || "");
+    if (G.pid) await loadProject(G.pid); else G.ps = null;
+    G.view = G.pid ? "workspace" : "new"; render();
+    toast(`${p.name} was removed. ${r.message || ""}`);
+  });
+  dlg.showModal(); $("#rmCancel").focus();
+}
+// ------------------------------------------------------------------ open chat discussion
+function discText(d) {
+  if (!d) return "The AIs take turns: each reads the others' latest answers and replies. Then one writes a summary, saved as a file in the project folder.";
+  if (d.status === "running") return d.phase === "summary" ? `${label(d.speaker)} is writing the summary.` : `Round ${d.round} of ${d.rounds}: ${label(d.speaker)} is answering.`;
+  if (d.status === "done") return d.file ? `Discussion finished. ${label(d.summarizer)}'s summary is saved as ${d.file}.` : `Discussion finished. ${d.error || ""}`;
+  if (d.status === "stopped") return "Discussion stopped.";
+  return `The discussion stopped with a problem: ${d.error || "unknown"}`;
+}
+function renderDisc() {
+  const box = $("#discBox"); if (!box) return;
+  const p = proj(); const d = G.ps.discussion; const running = d && d.status === "running";
+  const f = p.flow || {};
+  const sumNow = running ? d.summarizer : p.agents.includes(f.summarizer) ? f.summarizer : (p.agents.includes("claude") ? "claude" : p.agents[0]);
+  box.innerHTML = `<div class="row" role="group" aria-label="Discussion">
+      <label class="row">Discuss for <select id="discRounds" ${running ? "disabled" : ""}>${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${(running ? d.rounds : (f.chat_rounds || 3)) === n ? "selected" : ""}>${n}</option>`).join("")}</select> rounds</label>
+      <label class="row">then <select id="discSum" ${running ? "disabled" : ""}>${p.agents.map(a => `<option value="${a}" ${a === sumNow ? "selected" : ""}>${esc(label(a))}</option>`).join("")}</select> sums it up</label>
+      ${running ? `<button class="btn danger" id="discStop">Stop discussion</button>` : `<button class="btn" id="discBtn">Start discussion</button>`}
+      ${d && d.status === "done" && d.file ? `<button class="btn small" id="discOpen">Open the summary</button>` : ""}</div>
+    <p class="muted small" style="margin:0">${esc(discText(d))}${running ? "" : " If the box above has a question, they discuss that. If it's empty, they discuss their latest answers."}</p>`;
+  $("#discStop")?.addEventListener("click", () => guard(() => api(`/api/project/${G.pid}/discuss_stop`, {})));
+  $("#discOpen")?.addEventListener("click", () => { G.fileSel = d.file; go("files"); });
+  $("#discBtn")?.addEventListener("click", () => guard(async () => {
+    if (p.agents.length < 2) { toast("A discussion needs at least two AIs in this project. Add one under Usage and backups."); return; }
+    const topic = ($("#askAll")?.value || "").trim(); let decisions = {};
+    if (topic && p.addons.privacy) {
+      const {findings} = await api("/api/privacy/scan", {text: topic});
+      if (findings.length) { const res = await privacyDialog(topic, findings, []); if (!res) return; decisions = res.decisions; }
+    }
+    firstRunNotifyAsk();
+    const rounds = +$("#discRounds").value, summarizer = $("#discSum").value;
+    G.ps.discussion = await api(`/api/project/${G.pid}/discuss`, {topic, decisions, rounds, summarizer});
+    p.flow = Object.assign({}, p.flow, {chat_rounds: rounds, summarizer});
+    if (topic) { G.chatText = ""; $("#askAll").value = ""; }
+    renderDisc();
+  }));
+}
 function renderContext() {
   const p = proj(); const row = $("#ctxRow"); if (!row) return;
   const linked = p.linked || [];
   row.innerHTML = `<button class="btn small" id="notesBtn">Project notes${(p.notes || "").trim() ? " (on)" : ""}</button>
+    <button class="btn small" id="pastBtn">Past projects${(p.past || []).length ? ` (${p.past.length})` : ""}</button>
     <span class="muted">Linked folders (read only):</span>
     ${linked.length ? linked.map((l, i) => `<span class="chip" title="${esc(l.path)}">${esc(l.name)}<button class="btn small" style="min-height:28px;padding:0 8px" data-unlink="${i}" aria-label="Unlink ${esc(l.name)}">Remove</button></span>`).join("") : '<span class="muted">none</span>'}
     <button class="btn small" id="linkBtn">Link a folder</button>`;
   $("#notesBtn").onclick = editNotes;
+  $("#pastBtn").onclick = () => guard(pickPastProjects);
   $("#linkBtn").onclick = () => guard(linkFolder);
   row.querySelectorAll("[data-unlink]").forEach(b => b.onclick = () => guard(async () => {
     const r = await api(`/api/project/${G.pid}/unlink`, {path: linked[+b.dataset.unlink].path});
     G.ps.project = r.project; renderContext(); renderRequest(); }));
+}
+async function pickPastProjects() {
+  const p = proj(); const {recaps, own} = await api(`/api/recaps?pid=${encodeURIComponent(G.pid)}`);
+  const others = recaps.filter(r => r.file !== own);
+  const chosen = new Set(p.past || []);
+  const dlg = $("#dlg");
+  dlg.innerHTML = `<div class="dh"><h2 id="dlg-title" style="margin:0">Bring in past projects</h2>
+      <p class="muted" style="margin:4px 0 0">Each project keeps a short recap, updated after every run. The ones you check here are given to every AI at the start of each run in ${esc(p.name)}.</p></div>
+    <div class="db col" style="gap:10px">${others.length ? `<fieldset style="border:0;margin:0;padding:0" class="col"><legend class="sr">Past project recaps</legend>${others.map(r => `
+      <label class="row" style="gap:10px;align-items:flex-start"><input type="checkbox" value="${esc(r.file)}" ${chosen.has(r.file) ? "checked" : ""}>
+        <span><b>${esc(r.name)}</b> <span class="muted small">updated ${new Date(r.updated * 1000).toLocaleDateString()}</span><br>
+        <span class="muted small">${esc(r.preview)}</span>
+        ${r.private.length ? `<br><span class="small" style="color:var(--warn)">Mentions ${esc(r.private.join(", "))}. These are replaced before the AIs see it.</span>` : ""}</span></label>`).join("")}</fieldset>`
+      : `<p class="muted" style="margin:0">No recaps yet. A project's recap is written after its first run.</p>`}</div>
+    <div class="df"><button class="btn" id="pastOpen">Open the Recaps folder</button><div class="grow"></div><button class="btn" id="pastCancel">Cancel</button>${others.length ? '<button class="btn primary" id="pastSave">Use these</button>' : ""}</div>`;
+  $("#pastCancel").onclick = () => dlg.close();
+  $("#pastOpen").onclick = () => guard(() => api("/api/recaps/open", {}));
+  $("#pastSave")?.addEventListener("click", () => guard(async () => {
+    const past = [...dlg.querySelectorAll("input[type=checkbox]:checked")].map(c => c.value);
+    G.ps.project = await api(`/api/project/${G.pid}/update`, {past});
+    dlg.close(); renderContext();
+    toast(past.length ? `${past.length} past project${past.length === 1 ? "" : "s"} will be given to the AIs.` : "No past projects are brought in.");
+  }));
+  dlg.showModal();
 }
 function editNotes() {
   const dlg = $("#dlg"); const p = proj();
@@ -479,23 +580,16 @@ function renderRequest() {
       <div class="row"><label class="sr" for="askAll">Message to every AI</label>
       <input id="askAll" type="text" style="flex:1;min-height:44px" placeholder="Ask every AI the same thing" value="${esc(G.chatText)}">
       <button class="btn primary" id="askAllBtn">Send to all</button>
-      <button class="btn" id="discussBtn" title="Each AI reads the others' latest answers and responds">Have them respond to each other</button></div>
+</div>
       <p class="muted small" style="margin:6px 0 0">Or type into one AI's panel to talk to it alone.</p>
+      <div id="discBox" class="col" style="gap:6px;margin-top:10px"></div>
       <ul class="plain col" id="atts" style="margin-top:8px;gap:6px"></ul>
       <div class="row" style="margin-top:8px"><label class="btn small" for="fileIn">Attach files</label><input id="fileIn" type="file" multiple class="sr">
         <span class="muted small">${DROP_HINT} Files go with your next message.</span></div>`;
     $("#fileIn").onchange = e => guard(() => addFiles([...e.target.files]));
     renderAttachments();
     $("#askAll").oninput = e => G.chatText = e.target.value;
-    $("#discussBtn").onclick = () => guard(async () => {
-      const last = {};
-      for (const a of p.agents) { const m = (G.ps.transcripts[a] || []).filter(x => x.role === "agent").pop(); if (m) last[a] = m.text; }
-      if (Object.keys(last).length < 2) { toast("At least two AIs need an answer first."); return; }
-      for (const a of p.agents) {
-        const others = Object.entries(last).filter(([k]) => k !== a).map(([k, t]) => `${label(k)} said:\n${t}`).join("\n\n");
-        await api(`/api/project/${G.pid}/message`, {agent: a, text: `Here is what the other AIs answered.\n\n${others}\n\nWhere do you agree or disagree, and what would you add? Keep it short.`});
-      }
-    });
+    renderDisc();
     const send = () => sendMessage("all", $("#askAll").value).then(ok => { if (ok) { G.chatText = ""; $("#askAll").value = ""; } });
     $("#askAllBtn").onclick = send;
     $("#askAll").onkeydown = e => { if (e.key === "Enter") send(); };
@@ -700,7 +794,7 @@ function renderRunArea() {
     const resumable = ["stopped", "interrupted", "failed"].includes(r.status);
     html += `<div class="banner ${r.status === "done" ? (r.verdict === "refuted" ? "bad" : "ok") : (cls === "warn" || cls === "bad" ? "warn" : "")}">
       <span class="pill ${cls}">${st}</span><span>${cur || (r.status === "done" ? " Finished." : "")}</span>
-      ${v ? `<span class="pill ${v[1]}">${v[0]}</span><span class="muted small">by the app's own checks</span>` : ""}
+      ${v ? `<span class="pill ${v[1]}">${v[0]}</span><span class="muted small">by the app's own checks${r.checks && r.checks.reason ? ". " + esc(r.checks.reason) : ""}</span>` : ""}
       <div class="grow"></div>
       ${r.status === "done" ? `<button class="btn small" data-go="files">See files and proof</button>` : ""}
       ${resumable ? `<button class="btn small primary" id="resumeRun">Resume from last finished step</button>` : ""}
@@ -710,7 +804,8 @@ function renderRunArea() {
     if (notes.length && active()) html += `<ul class="plain col small muted" style="gap:2px">${notes.map(n => `<li>${esc(n.text)}</li>`).join("")}</ul>`;
     if (r.team && r.team.length) html += taskBoard(r);
     if (r.status === "done" && r.checks) html += `<div class="card"><h3>What the app checked</h3><ul class="plain col" style="gap:4px">${r.checks.results.map(c =>
-      `<li><span class="pill ${c.status === "pass" ? "ok" : c.status === "fail" ? "bad" : ""}">${c.status}</span> ${esc(c.check)} <span class="muted small">${esc(c.detail)}</span></li>`).join("")}</ul></div>`;
+      `<li><span class="pill ${c.status === "pass" ? "ok" : c.status === "fail" ? "bad" : "warn"}">${{pass: "passed", fail: "failed", skip: "didn't run"}[c.status] || c.status}</span> ${esc(c.check)} <span class="muted small">${esc(c.detail)}</span></li>`).join("")}</ul>
+      <p class="muted small" style="margin:6px 0 0">These checks catch common problems. Passing them doesn't prove the work is right, so look it over before you use it.</p></div>`;
   }
   for (const n of needs) html += pendingCard(n);
   if (p.flow.mode !== "chat") html += flowStrip(p, r);
@@ -799,7 +894,7 @@ function renderPanel(agent, header = true) {
         <span class="muted small">Best available model</span>
         <label><span class="sr">${esc(label(agent))} thinking level</span><select data-think>${THINK.map(t => `<option value="${t}" ${(panel.thinking || G.st.settings.thinking) === t ? "selected" : ""}>Thinking: ${t[0].toUpperCase() + t.slice(1)}</option>`).join("")}</select></label>
         <label class="row" style="gap:6px"><input type="checkbox" data-lighter ${panel.lighter ? "checked" : ""}> Lighter model</label>
-        <button class="btn small" data-clear title="Clear this panel">Clear</button>
+        <button class="btn small" data-clear title="Clear this panel and start this AI fresh">Clear</button>
       </div></div>
       <div class="tx" role="log" aria-live="off" tabindex="0" aria-label="${esc(label(agent))} messages"></div>
       <div class="pending"></div>
@@ -814,7 +909,10 @@ function renderPanel(agent, header = true) {
     });
     el.querySelector("[data-think]").onchange = e => savePanel({thinking: e.target.value});
     el.querySelector("[data-lighter]").onchange = e => savePanel({lighter: e.target.checked});
-    el.querySelector("[data-clear]").onclick = () => { G.ps.transcripts[agent] = []; control("clear_panel", agent); renderPanel(agent, false); };
+    el.querySelector("[data-clear]").onclick = () => guard(async () => {
+      G.ps.transcripts[agent] = []; renderPanel(agent, false);
+      const r = await api(`/api/project/${G.pid}/control`, {action: "clear_panel", agent});
+      toast(r.fresh ? `Cleared. ${label(agent)} starts fresh next time.` : `Cleared the panel. ${label(agent)} keeps its place in the current run.`); });
     const input = el.querySelector(`#msg-${agent}`);
     const send = () => sendMessage(agent, input.value).then(ok => { if (ok) input.value = ""; });
     el.querySelector("[data-send]").onclick = send;
@@ -942,6 +1040,7 @@ function viewFlow() {
   const p = proj();
   G.flow = G.flow || JSON.parse(JSON.stringify(p.flow));
   const f = G.flow; const roles = G.st.roles; const agents = p.agents;
+  G.addonsEdit = G.addonsEdit || Object.assign({}, p.addons);
   const presets = Object.assign({}, ...Object.entries(G.st.templates).filter(([k]) => k !== "blank").map(([k, t]) => ({[t.label]: t.flow})), G.st.settings.presets || {});
   const sel = (vals, cur, attr) => `<select ${attr}>${vals.map(([v, t]) => `<option value="${v}" ${v === cur ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>`;
   const A = agents.map(a => [a, label(a)]);
@@ -953,7 +1052,7 @@ function viewFlow() {
       ${f.mode === "relay" ? f.steps.map((s, i) => `<section class="card row" aria-label="Step ${i + 1}">
           <span class="pill" style="font-size:14px">${i + 1}</span>
           <label class="col small muted" style="gap:4px">Who${sel(A, s.agent, `data-i="${i}" data-k="agent"`)}</label>
-          <label class="col small muted" style="gap:4px">Does${sel(Object.entries(roles).filter(([k]) => !["draft", "merge", "discuss", "sign_off"].includes(k)), s.role, `data-i="${i}" data-k="role"`)}</label>
+          <label class="col small muted" style="gap:4px">Does${sel(Object.entries(roles).filter(([k]) => !HIDDEN_ROLES.includes(k)), s.role, `data-i="${i}" data-k="role"`)}</label>
           <label class="row" style="gap:6px;margin-top:14px"><input type="checkbox" data-i="${i}" data-k="lighter" ${s.lighter ? "checked" : ""}> Lighter model</label>
           <span class="muted small" style="flex:1 1 180px;margin-top:14px">${G.st.check_roles.includes(s.role) ? "Checks the step before it: approves or sends it back." : ""}</span>
           <button class="btn small" data-up="${i}" aria-label="Move step ${i + 1} up" ${i ? "" : "disabled"}>Up</button>
@@ -966,6 +1065,12 @@ function viewFlow() {
           <p class="muted small" style="margin:0">The leader splits the job into 2 to 8 tasks and gives each one to the best AI for it. Each task gets its own folder under team/, so the AIs never write over each other. The leader then checks the parts, sends any back to be redone, and combines them.</p></section>` : ""}
     </div>
     <aside class="col" style="flex:1 1 320px">
+      <section class="card col" aria-labelledby="safeHead"><h2 id="safeHead">What the AIs may do</h2>
+        <label class="row">Permission ${sel([["auto", "On their own"], ["ask", "Ask me first"], ["plan", "Plan only"]], G.perm || p.permission, 'id="fbPerm"')}</label>
+        <label class="row" style="gap:8px"><input type="checkbox" id="fbCmds" ${(G.askCmds ?? p.ask_commands) ? "checked" : ""}> Ask before an AI runs a command</label>
+        <p class="muted small" style="margin:0">On their own: the AIs change files in the project folder without asking, and can run commands. Codex, Antigravity and Copilot are blocked from writing outside the project folder; Claude Code is limited to the project and linked folders. Commands an AI runs are not fenced in, so turn on Ask before commands if that matters. Ask me first: you approve changes and commands. Plan only: read and plan, nothing is saved.</p></section>
+      <section class="card col"><h2>Add-ons for this project</h2>${Object.entries(G.st.addons).map(([k, t]) =>
+        `<label class="row" style="gap:8px"><input type="checkbox" data-fbaddon="${k}" ${(G.addonsEdit[k] ?? k === "recap") ? "checked" : ""}> ${esc(t)}</label>`).join("")}</section>
       <section class="card col"><h2>When does the run stop?</h2>
         <p class="muted" style="margin:0">When the checker approves. Or after this many tries, then it pauses for you:</p>
         <label class="row">Tries ${sel([[1, "1"], [2, "2"], [3, "3"], [4, "4"], [5, "5"]], +f.max_tries, 'id="fbTries"')}</label>
@@ -992,7 +1097,11 @@ function viewFlow() {
     G.flow = pf; rerender(); toast(`Loaded preset: ${b.dataset.preset}. Press "Use this flow" to keep it.`); });
   $("#fbSave").onclick = () => guard(async () => {
     if (f.mode === "relay" && f.steps[0] && G.st.check_roles.includes(f.steps[0].role)) { toast("The first step can't be a check. There's nothing to check yet."); return; }
-    G.ps.project = await api(`/api/project/${G.pid}/update`, {flow: f}); G.flow = null; toast("Flow saved."); go("workspace"); });
+    G.ps.project = await api(`/api/project/${G.pid}/update`, {flow: f, permission: $("#fbPerm").value, ask_commands: $("#fbCmds").checked, addons: G.addonsEdit});
+    G.flow = null; G.perm = null; G.askCmds = null; G.addonsEdit = null; toast("Flow, permissions and add-ons saved."); go("workspace"); });
+  document.querySelectorAll("[data-fbaddon]").forEach(c => c.onchange = () => { G.addonsEdit[c.dataset.fbaddon] = c.checked; });
+  $("#fbPerm").onchange = e => { G.perm = e.target.value; };
+  $("#fbCmds").onchange = e => { G.askCmds = e.target.checked; };
   $("#fbPreset").onclick = () => guard(async () => {
     const name = prompt("Name for this preset"); if (!name) return;
     const presetsNow = Object.assign({}, G.st.settings.presets || {}, {[name]: f});
@@ -1077,7 +1186,7 @@ function viewFiles() {
     if (["html", "htm"].includes(ext)) $("#fBody").innerHTML = `<iframe sandbox="allow-scripts allow-forms allow-modals" title="Preview of ${esc(f.path)}" src="${raw}"></iframe>`;
     else if (["png", "jpg", "jpeg", "gif", "svg", "webp"].includes(ext)) $("#fBody").innerHTML = `<img src="${raw}" alt="Preview of ${esc(f.path)}" style="max-width:100%">`;
     else if (["docx", "xlsx", "pptx", "pdf", "zip"].includes(ext)) $("#fBody").innerHTML = `<p class="muted">Press Open to see this file in its normal program.</p>`;
-    else guard(async () => { const d = await api(`/api/project/${G.pid}/file?path=${encodeURIComponent(f.path)}`); $("#fBody").innerHTML = `<pre>${esc(d.text)}</pre>`; });
+    else guard(async () => { const d = await api(`/api/project/${G.pid}/file?path=${encodeURIComponent(f.path)}`); const fb = $("#fBody"); if (fb) fb.innerHTML = `<pre>${esc(d.text)}</pre>`; });
   }
 }
 
@@ -1109,6 +1218,8 @@ function viewSettings() {
       <label class="row">Default thinking level <select id="sThink">${THINK.map(t => `<option ${s.thinking === t ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <label class="row">Stop a single AI turn after <input type="number" id="sTimeout" min="5" max="240" value="${s.turn_timeout_minutes}" style="width:80px"> minutes</label>
       <label class="col">New projects go in<input type="text" id="sDir" value="${esc(s.projects_dir)}"></label>
+      <label class="row">Project recaps are written by <select id="sRecap">${G.st.agent_order.map(a => `<option value="${a}" ${(s.recap_writer || "claude") === a ? "selected" : ""}>${esc(label(a))}</option>`).join("")}</select></label>
+      <p class="muted small" style="margin:0">On its lighter model, after each run, batch or discussion, if that AI is in the project. Turn recaps off for a project with the Project recap add-on.</p>
       <label class="row">Open AI Workspace in <select id="sBrowser">${[["auto", "Chrome if installed, otherwise Edge"], ["chrome", "Chrome"], ["edge", "Microsoft Edge"], ["default", "My default browser, as a tab"]]
         .map(([v, t]) => `<option value="${v}" ${(s.window_browser || "auto") === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <p class="muted small" style="margin:0">The window uses its own private browser profile that is never signed in to any account. A change takes effect the next time AI Workspace opens.</p>
@@ -1140,7 +1251,7 @@ function viewSettings() {
     if (notifyPerm() !== "granted") { toast(notifyStateText()); render(); return; }
     notify("AI Workspace", "Notifications are working. You'll see these when a run finishes or an AI needs you.", null, true);
     toast("Test notification sent. Look at the bottom right of your screen."); });
-  $("#sSave").onclick = () => saveS({thinking: $("#sThink").value, turn_timeout_minutes: +$("#sTimeout").value, projects_dir: $("#sDir").value.trim(), window_browser: $("#sBrowser").value});
+  $("#sSave").onclick = () => saveS({thinking: $("#sThink").value, turn_timeout_minutes: +$("#sTimeout").value, projects_dir: $("#sDir").value.trim(), window_browser: $("#sBrowser").value, recap_writer: $("#sRecap").value});
   $("#sAgents").onclick = () => { const agents = {};
     G.st.agent_order.forEach(a => { const c = {command: document.querySelector(`[data-cmd=${a}]`).value.trim()};
       const args = document.querySelector(`[data-args=${a}]`); if (args) c.args = args.value.trim() ? args.value.trim().split(/\s+/) : [];
@@ -1160,7 +1271,7 @@ function selftestTable(res) {
 }
 async function runSelftest(ping) {
   $("#sTestOut").innerHTML = `<p class="muted">Checking...</p>`;
-  await guard(async () => { G.selftest = await api("/api/selftest", {ping}); $("#sTestOut").innerHTML = selftestTable(G.selftest); });
+  await guard(async () => { G.selftest = await api("/api/selftest", {ping}); if ($("#sTestOut")) $("#sTestOut").innerHTML = selftestTable(G.selftest); });
 }
 
 boot().catch(e => { document.body.innerHTML = `<p style="padding:24px">AI Workspace could not start: ${esc(e.message)}</p>`; });

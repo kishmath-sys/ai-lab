@@ -47,6 +47,8 @@ ROLE_TEXT = {
     "merge": "Your step: merge. Read every draft below (the files are in the drafts/ folder). Make one final result "
              "that keeps the best parts of each, and save it in the project folder. {hint}",
     "sign_off": "Your step: read the merged result and the files. Approve it, or send it back with specific fixes.",
+    "verdict": "Your step: you checked the work of step {target} but didn't end with a verdict. Give your main "
+               "points again briefly, then the verdict.",
     "team_plan": "Your step: lead the team. Split the request into 2 to 8 tasks that different AIs can do at the "
                  "same time without touching each other's files. Give each task to the AI best suited to it. The "
                  "team is: {team}. You may give tasks to yourself too. Don't do the tasks yet. Put each task on its "
@@ -106,6 +108,23 @@ def parse_choice(text):
     return {"question": parts[0], "options": parts[1:5]}
 
 
+def list_file_blocks(text):
+    """Names of the files an AI put in its reply as === FILE: name === blocks."""
+    return [m.group("name").strip().strip("`\"'") for m in FILE_RE.finditer(text or "")]
+
+
+def write_retry(target, body, tries=5):
+    """Windows can briefly lock a file another program is reading (an undo copy, a virus scan). Try again."""
+    for i in range(tries):
+        try:
+            target.write_text(body, encoding="utf-8")
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.2 * (i + 1))
+
+
 def apply_file_blocks(root, text):
     """Fallback for an AI that can't write files itself: === FILE: name === ... === END FILE ===."""
     written = []
@@ -119,20 +138,25 @@ def apply_file_blocks(root, text):
             body = body.split("\n", 1)[1] if "\n" in body else ""
             body = body.rsplit("```", 1)[0]
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(body, encoding="utf-8")
+        write_retry(target, body)
         written.append(name)
     return written
 
 
-def context_parts(p):
+def context_parts(p, linked_ok=True):
     """Project notes and linked folders, given to every AI at the start of its conversation."""
     out = []
     if (p.get("notes") or "").strip():
         out.append("Standing notes from the person for this project (always follow them):\n" + p["notes"].strip())
-    linked = [l["path"] for l in p.get("linked") or [] if l.get("path")]
+    linked = [l["path"] for l in p.get("linked") or [] if l.get("path")] if linked_ok else []
     if linked:
         out.append("Linked folders you may read but must never change, move or delete:\n"
                    + "\n".join(f"- {x}" for x in linked))
+    if p.get("past"):
+        from . import recaps
+        text = recaps.context(p)
+        if text:
+            out.append(text)
     return out
 
 
@@ -156,6 +180,8 @@ class ProjectState:
         self.pending = {}
         self.queued = {}
         self.chat_busy = set()
+        self.discussion = None
+        self.disc_stop = False
         self._lock = threading.RLock()
         self._save = Throttle(2.0)
         self.transcripts = read_json(P.project_data_dir(pid) / "panels.json", {}) or {}
@@ -213,9 +239,20 @@ class ProjectState:
             write_json(P.project_data_dir(self.pid) / "panels.json", self.transcripts)
 
     def clear_transcript(self, agent):
+        """Clear a panel. Outside a run, the AI also starts a fresh conversation."""
         with self._lock:
             self.transcripts[agent] = []
         self.save_transcripts()
+        if self.run and self.run.status in ACTIVE:
+            return False  # in a run, Clear only clears the panel
+        ag = self.agents.get(agent)
+        if not ag or not hasattr(ag, "new_context"):
+            return True  # no conversation yet
+        if ag.busy or agent in self.chat_busy:
+            ag.reset_pending = True  # it's answering right now: start fresh as soon as it finishes
+        else:
+            ag.new_context()
+        return True
 
     # ---------------------------------------------------------------- cards that wait for you
     def ask(self, agent, kind, title, detail, options):
@@ -233,6 +270,26 @@ class ProjectState:
             self.pending.pop(pid_, None)
         BUS.publish("pending_done", pid=self.pid, id=pid_)
         return item["value"]
+
+    def save_file_blocks(self, agent_key, text):
+        """Files an AI pasted into its reply. Plan only never saves them, Ask me first asks you first."""
+        names = list_file_blocks(text)
+        if not names:
+            return []
+        perm = self.project.get("permission", "auto")
+        label = S.load()["agents"].get(agent_key, {}).get("label", agent_key)
+        shown = ", ".join(names[:8]) + (" and more" if len(names) > 8 else "")
+        if perm == "plan":
+            self.hub.emit(self.pid, agent_key, "system",
+                          text=f"Plan only: the files in this reply were not saved ({shown}).")
+            return []
+        if perm == "ask":
+            choice = self.ask(agent_key, "permission", f"{label} wants to save files",
+                              "Files in its reply: " + shown, ["Save them", "Don't save"])
+            if choice != "Save them":
+                self.hub.emit(self.pid, agent_key, "system", text=f"Not saved: {shown}.")
+                return []
+        return apply_file_blocks(self.project["root"], text)
 
     def answer(self, pending_id, value):
         with self._lock:
@@ -274,31 +331,7 @@ class ProjectState:
                 return
             self.chat_busy.add(agent_key)
         try:
-            p = self.project
-            agent = self.agent(agent_key)
-            others = [S.load()["agents"][a]["label"] for a in p["agents"] if a != agent_key]
-            prompt = (f"You are {agent.label}, chatting with the person in AI Workspace's open chat. "
-                      f"The project folder is {p['root']}; work only inside it. Other AIs that may answer the same "
-                      f"question: {', '.join(others) or 'none'}. Answer directly and briefly unless asked for more.\n\n"
-                      + "".join(c + "\n\n" for c in context_parts(p))
-                      + f"The person says:\n{text}")
-            panel = p.get("panels", {}).get(agent_key, {})
-            before = fingerprint(p["root"])
-            if p.get("addons", {}).get("undo"):
-                P.snapshot(p, f"Before chat turn: {agent.label}", agent_key)
-            self.hub.emit(self.pid, agent_key, "turn_start", label="Chat")
-            BUS.publish("agent_state", pid=self.pid, agent=agent_key, state="working")
-            res = agent.run_turn(prompt, lighter=bool(panel.get("lighter")), thinking=panel.get("thinking") or
-                                 S.load().get("thinking", "medium"))
-            written = apply_file_blocks(p["root"], res.text) if res.ok else []
-            changed, _ = diff_fingerprints(before, fingerprint(p["root"]))
-            if changed or written:
-                P.note_changes(self.pid, sorted(set(changed) | set(written)), agent_key, "Chat")
-                BUS.publish("files", pid=self.pid)
-            self.hub.emit(self.pid, agent_key, "turn_end")
-            if not res.ok:
-                self.hub.emit(self.pid, agent_key, "error", text=res.error)
-            BUS.publish("usage", usage=usage.snapshot())
+            self._chat_core(agent_key, f"The person says:\n{text}", "Chat")
         finally:
             with self._lock:
                 self.chat_busy.discard(agent_key)
@@ -306,6 +339,211 @@ class ProjectState:
             more = self.take_messages(agent_key)
             if more and not (self.run and self.run.status in ACTIVE):
                 threading.Thread(target=self._chat_turn, args=(agent_key, "\n\n".join(more)), daemon=True).start()
+
+    def _chat_core(self, agent_key, body, label, save_blocks=True):
+        """One open chat turn for one AI. Returns its result."""
+        p = self.project
+        agent = self.agent(agent_key)
+        others = [S.load()["agents"][a]["label"] for a in p["agents"] if a != agent_key]
+        prompt = (f"You are {agent.label}, chatting with the person in AI Workspace's open chat. "
+                  f"The project folder is {p['root']}; work only inside it. Other AIs that may answer the same "
+                  f"question: {', '.join(others) or 'none'}. Answer directly and briefly unless asked for more.\n\n"
+                  + "".join(c + "\n\n" for c in context_parts(p)) + body)
+        panel = p.get("panels", {}).get(agent_key, {})
+        before = fingerprint(p["root"])
+        if p.get("addons", {}).get("undo"):
+            P.snapshot(p, f"Before {label.lower()}: {agent.label}", agent_key)
+        self.hub.emit(self.pid, agent_key, "turn_start", label=label)
+        BUS.publish("agent_state", pid=self.pid, agent=agent_key, state="working")
+        res = agent.run_turn(prompt, lighter=bool(panel.get("lighter")), thinking=panel.get("thinking") or
+                             S.load().get("thinking", "medium"))
+        written = self.save_file_blocks(agent_key, res.text) if (res.ok and save_blocks) else []
+        changed, _ = diff_fingerprints(before, fingerprint(p["root"]))
+        if changed or written:
+            P.note_changes(self.pid, sorted(set(changed) | set(written)), agent_key, label)
+            BUS.publish("files", pid=self.pid)
+        self.hub.emit(self.pid, agent_key, "turn_end")
+        if not res.ok:
+            self.hub.emit(self.pid, agent_key, "error", text=res.error)
+        if getattr(agent, "reset_pending", False):  # you pressed Clear while it was answering
+            agent.reset_pending = False
+            agent.new_context()
+        BUS.publish("usage", usage=usage.snapshot())
+        return res
+
+    # ---------------------------------------------------------------- open chat discussion
+    def start_discussion(self, topic, rounds, summarizer):
+        """The AIs discuss for a number of rounds, then one of them writes a summary that's saved as a file."""
+        agents = list(self.project["agents"])
+        with self._lock:
+            if self.discussion and self.discussion.get("status") == "running":
+                raise RuntimeError("A discussion is already going.")
+            if self.run and self.run.status in ACTIVE:
+                raise RuntimeError("Wait for the run to finish first.")
+            if len(agents) < 2:
+                raise RuntimeError("A discussion needs at least two AIs in this project.")
+            last = {}
+            for a in agents:
+                m = [x for x in self.transcripts.get(a) or [] if x.get("role") == "agent" and x.get("text")]
+                if m:
+                    last[a] = m[-1]["text"]
+            if not topic and len(last) < 2:
+                raise RuntimeError("Type a question first, or ask the AIs something so there are answers to discuss.")
+            self.discussion = {"id": uuid.uuid4().hex[:8], "status": "running", "round": 0,
+                               "rounds": max(1, min(5, int(rounds or 3))), "speaker": None,
+                               "summarizer": summarizer if summarizer in agents else agents[0],
+                               "topic": topic, "file": None, "started": now_iso(), "error": None}
+            self.disc_stop = False
+        threading.Thread(target=self._discuss_main, args=(last,), daemon=True).start()
+        return self.discussion
+
+    def _disc_publish(self):
+        BUS.publish("discussion", pid=self.pid, discussion=dict(self.discussion))
+
+    def _disc_turn(self, agent_key, body, label, save_blocks=False):
+        while True:  # wait if the person is chatting with this AI right now
+            if self.disc_stop:
+                raise Stop()
+            with self._lock:
+                if agent_key not in self.chat_busy:
+                    self.chat_busy.add(agent_key)
+                    break
+            time.sleep(0.2)
+        try:
+            return self._chat_core(agent_key, body, label, save_blocks=save_blocks)
+        finally:
+            with self._lock:
+                self.chat_busy.discard(agent_key)
+            BUS.publish("agent_state", pid=self.pid, agent=agent_key, state="idle")
+
+    def _discuss_main(self, last):
+        d = self.discussion
+        cfg = S.load()
+        agents = list(self.project["agents"])
+        lab = lambda a: cfg["agents"].get(a, {}).get("label", a)  # noqa: E731
+        n = d["rounds"]
+        said = []
+        try:
+            for r in range(1, n + 1):
+                for a in agents:
+                    if self.disc_stop:
+                        raise Stop()
+                    d.update(round=r, speaker=a)
+                    self._disc_publish()
+                    if r == 1 and d["topic"]:
+                        body = (f"This is round 1 of {n} of a discussion between the AIs here "
+                                f"({', '.join(lab(b) for b in agents)}). The question:\n{d['topic']}\n\n"
+                                "Give your answer. Keep it under 250 words, and don't make or change files.")
+                    else:
+                        others = "\n\n".join(f"{lab(b)} said:\n{short(last[b], 4000)}" for b in agents
+                                              if b != a and b in last)
+                        body = (f"This is round {r} of {n} of a discussion between the AIs here. Here is what the "
+                                f"others said most recently:\n\n{others}\n\nWhere do you agree or disagree, and "
+                                "what would you add? Keep it under 200 words, and don't make or change files.")
+                    res = self._disc_turn(a, body, f"Discussion round {r} of {n}")
+                    if res and res.ok and (res.text or "").strip():
+                        last[a] = res.text
+                        said.append((r, a, res.text))
+            if self.disc_stop:
+                raise Stop()
+            s = d["summarizer"]
+            d.update(round=n, speaker=s, phase="summary")
+            self._disc_publish()
+            talk = "\n\n".join(f"Round {r}, {lab(a)}:\n{t}" for r, a, t in said) or "(no answers)"
+            body = ("The discussion is over, and you are writing its summary for the person. "
+                    + (f"The question was:\n{d['topic']}\n\n" if d["topic"] else "")
+                    + f"Here is the whole discussion:\n\n{short(talk, 30000)}\n\n"
+                    "Write the summary: where the AIs agreed, where they disagreed and why, the recommendation, and "
+                    "open questions. Keep it under 500 words. Reply with only the summary, in Markdown.")
+            res = self._disc_turn(s, body, "Summary")
+            if res and res.ok and (res.text or "").strip():
+                fname = f"discussion-summary-{time.strftime('%Y-%m-%d-%H%M%S')}.md"
+                title = f"# Discussion summary\n\nWritten by {lab(s)} after {n} round{'s' if n != 1 else ''}.\n\n"
+                write_retry(Path(self.project["root"]) / fname, title + res.text.strip() + "\n")
+                P.note_changes(self.pid, [fname], s, "Discussion summary")
+                BUS.publish("files", pid=self.pid)
+                d["file"] = fname
+                d["summary"] = res.text.strip()
+                self.queue_recap(f"An open chat discussion finished ({n} rounds). "
+                                 + (f"Question: {d['topic']}\n" if d["topic"] else "")
+                                 + f"Summary saved as {fname}:\n{short(res.text, 4000)}")
+            else:
+                d["error"] = f"{lab(s)} couldn't write the summary."
+            d["status"] = "done"
+        except Stop:
+            d["status"] = "stopped"
+        except Exception as exc:  # keep the window informed
+            d["status"] = "failed"
+            d["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            d["speaker"] = None
+            d["finished"] = now_iso()
+            self.save_transcripts()
+            self._disc_publish()
+
+    # ---------------------------------------------------------------- project recap
+    def queue_recap(self, happened):
+        """Update this project's recap in the background after a run, batch or discussion."""
+        if not self.project.get("addons", {}).get("recap", True):
+            return
+        threading.Thread(target=self._recap_main, args=(happened,), daemon=True).start()
+
+    def _recap_main(self, happened):
+        from . import recaps
+        p = self.project
+        key = recaps.writer(p)
+        if not key:
+            return
+        end = time.time() + 600
+        while True:  # wait until that AI is free
+            with self._lock:
+                ag = self.agent(key)
+                if key not in self.chat_busy and not ag.busy and not (self.run and self.run.status in ACTIVE):
+                    self.chat_busy.add(key)
+                    break
+            if time.time() > end:
+                return
+            time.sleep(0.5)
+        saved = (getattr(ag, "session_id", None), getattr(ag, "applied", None))
+        try:
+            current = recaps.read(p["recap_file"]) if p.get("recap_file") else ""
+            ag.new_context()  # a side task in its own conversation
+            ag.side_task = True
+            self.hub.emit(self.pid, key, "turn_start", label="Project recap")
+            BUS.publish("agent_state", pid=self.pid, agent=key, state="working")
+            res = ag.run_turn(recaps.prompt(p, current, happened), lighter=True,
+                              thinking=S.load().get("thinking", "medium"))
+            self.hub.emit(self.pid, key, "turn_end")
+            if res.ok and (res.text or "").strip() and P.load(self.pid):  # skip if the project was removed meanwhile
+                name = recaps.save(p, res.text)
+                if p.get("recap_file") != name:
+                    P.save(dict(P.load(self.pid), recap_file=name))
+                    self.reload()
+                self.hub.emit(self.pid, key, "system", text=f"Updated the project recap: Recaps/{name}")
+                BUS.publish("recaps", pid=self.pid)
+            elif not res.ok:
+                self.hub.emit(self.pid, key, "system", text=f"Couldn't update the project recap: {short(res.error, 300)}")
+        except Exception as exc:  # a recap must never disturb the work
+            self.hub.emit(self.pid, key, "system", text=f"Couldn't update the project recap: {exc}")
+        finally:
+            ag.side_task = False
+            if getattr(ag, "reset_pending", False):  # you pressed Clear meanwhile: stay fresh
+                ag.reset_pending = False
+                ag.new_context()
+            else:
+                ag.session_id = saved[0]
+                if hasattr(ag, "applied"):
+                    ag.applied = saved[1]
+            with self._lock:
+                self.chat_busy.discard(key)
+            BUS.publish("agent_state", pid=self.pid, agent=key, state="idle")
+            self.save_transcripts()
+
+    def stop_discussion(self):
+        self.disc_stop = True
+        d = self.discussion
+        if d and d.get("status") == "running" and d.get("speaker"):
+            self.stop_agent(d["speaker"])
 
     def stop_agent(self, agent_key):
         a = self.agents.get(agent_key)
@@ -317,7 +555,8 @@ class ProjectState:
                 "run": self.run.public() if self.run else last_run_summary(self.pid),
                 "batch": self.batch.public() if self.batch else last_batch(self.pid),
                 "busy": [k for k, a in self.agents.items() if a.busy] + list(self.chat_busy),
-                "queued": {k: len(v) for k, v in self.queued.items()}}
+                "queued": {k: len(v) for k, v in self.queued.items()},
+                "discussion": dict(self.discussion) if self.discussion else None}
 
 
 def runs_dir(pid):
@@ -444,6 +683,8 @@ class Run:
     def _main(self):
         p = self.ps.project
         try:
+            for a in p["agents"]:  # a batch item with private details: the original stays out of reach
+                self.ps.agent(a).block_linked = bool(self.item and self.item.get("private"))
             if not self.resumed:
                 for a in p["agents"]:
                     ag = self.ps.agent(a)
@@ -465,6 +706,8 @@ class Run:
             else:
                 self._relay()
             self._finish()
+            if not self.batch_id:
+                self.ps.queue_recap(self._recap_note())
         except Stop:
             self.status = "stopped"
             self.current = None
@@ -485,6 +728,15 @@ class Run:
             BUS.publish("files", pid=self.pid)
             BUS.publish("usage", usage=usage.snapshot())
             self.done_event.set()
+
+    def _recap_note(self):
+        lines = [f"A run finished. Request: {short(self.request, 2000)}",
+                 f"Flow: {self.flow.get('mode', 'relay')}. Result of the app's checks: {self.verdict or 'none'}.",
+                 "Files made or changed: " + (", ".join(sorted(self.changed)[:40]) or "none")]
+        for h in self.history[-4:]:
+            if h.get("agent") != "you":
+                lines.append(f"{h.get('label')}: {short(h.get('text') or '', 700)}")
+        return "\n".join(lines)
 
     def _usage_report(self):
         """Roughly how much of each AI's 5-hour window this run used."""
@@ -520,10 +772,8 @@ class Run:
                 self.save()
                 continue
             if role in P.CHECK_ROLES and target is not None:
-                verdict = parse_verdict(res.text)
-                self.history[-1]["verdict"] = verdict or "none"
-                if verdict is None:
-                    self.note(f"Step {i + 1} gave no clear verdict, so the run treats it as approved.", "warn")
+                verdict, res = self._verdict(agent_key, res, i, target)
+                self.history[-1]["verdict"] = verdict
                 if verdict == "send_back":
                     self.tries[i] = self.tries.get(i, 0) + 1
                     if self.tries[i] >= max_tries:
@@ -576,9 +826,9 @@ class Run:
                 self.save()
             if not checker:
                 return
-            res, _ = self._turn(checker, "check", base_index + 1, target=base_index)
-            verdict = parse_verdict(res.text)
-            self.history[-1]["verdict"] = verdict or "none"
+            res, used = self._turn(checker, "check", base_index + 1, target=base_index)
+            verdict, res = self._verdict(used, res, base_index + 1, base_index)
+            self.history[-1]["verdict"] = verdict
             if verdict != "send_back":
                 return
             self.tries[base_index] = self.tries.get(base_index, 0) + 1
@@ -612,9 +862,30 @@ class Run:
                 self.save()
             others = [a for a in agents if a != merger]
             results = self._parallel([(a, "sign_off", 2) for a in others], target=1)
-            backs = [(a, r) for a, r in results if r and parse_verdict(r.text) == "send_back"]
+            labels = S.load()["agents"]
+            final, missing = [], []
+            for a, r in results:
+                while r is None:  # this reviewer failed or was skipped: never count that as approval
+                    choice = self.needs_you(f"{labels[a]['label']} couldn't review the merged result.",
+                                            ["Ask it again", "Go on without its sign-off", "Stop the run"], agent=a)
+                    if choice.startswith("Go on"):
+                        break
+                    try:
+                        r, _used = self._turn(a, "sign_off", 2, target=1)
+                    except Skip:
+                        r = None
+                if r is None:
+                    missing.append(a)
+                    continue
+                v, r = self._verdict(a, r, 2, 1)
+                final.append((a, v, r))
+            backs = [(a, r) for a, v, r in final if v == "send_back"]
             if not backs:
-                self.note("Every AI signed off on the merged result.")
+                if missing:
+                    self.note("Signed off: " + (", ".join(labels[a]["label"] for a, _v, _r in final) or "nobody")
+                              + ". Not reviewed: " + ", ".join(labels[a]["label"] for a in missing) + ".", "warn")
+                else:
+                    self.note("Every AI signed off on the merged result.")
                 return
             self.tries[1] = self.tries.get(1, 0) + 1
             if self.tries[1] >= max_tries:
@@ -723,6 +994,25 @@ class Run:
             th.join()
         self._check_stop()
 
+    def _verdict(self, checker, res, idx, target):
+        """approve or send_back. No verdict gets one more ask; still none, and the person decides."""
+        verdict = parse_verdict(res.text if res else "")
+        if verdict:
+            return verdict, res
+        name = S.load()["agents"].get(checker, {}).get("label", checker)
+        self.note(f"{name} gave no clear approve or send back, so it was asked once more.", "warn")
+        try:
+            res2, _used = self._turn(checker, "verdict", idx, target=target)
+            verdict = parse_verdict(res2.text)
+            if verdict:
+                return verdict, res2
+            res = res2
+        except Skip:
+            pass
+        choice = self.needs_you(f"{name} still didn't say whether it approves the work. What should the run do?",
+                                ["Treat it as approved", "Treat it as sent back", "Stop the run"], agent=checker)
+        return ("approve" if choice.endswith("approved") else "send_back"), res
+
     def _parallel(self, jobs, target=None):
         results = {}
 
@@ -780,7 +1070,7 @@ class Run:
             self.usage[key] = self.usage.get(key, 0) + len(prompt) + len(res.text or "")
             self.ps.hub.emit(self.pid, key, "turn_end")
             BUS.publish("agent_state", pid=self.pid, agent=key, state="idle")
-            written = apply_file_blocks(p["root"], res.text) if res.text else []
+            written = self.ps.save_file_blocks(key, res.text) if res.text else []
             changed, removed = diff_fingerprints(before, fingerprint(p["root"]))
             changed = sorted(set(changed) | set(written))
             if changed:
@@ -881,7 +1171,7 @@ class Run:
             f"Project folder (your working folder): {p['root']}\nWork only inside this folder. {perm}",
         ]
         if start == 0:
-            parts.extend(context_parts(p))
+            parts.extend(context_parts(p, linked_ok=not (self.item and self.item.get("private"))))
             parts.append(f"The request from the person:\n{self.request}")
             if self.item:
                 it = self.item
@@ -1047,7 +1337,8 @@ class Batch:
         dest = Path(p["root"]) / "inputs" / "batch" / (Path(item["path"]).stem + " (private details replaced).txt")
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(privacy.apply(text, scan["findings"], {}, True), encoding="utf-8")
-        item["privacy"] = scan["summary"] + ". The AIs got a copy with them replaced."
+        item["privacy"] = scan["summary"] + ". The AIs got a copy with them replaced and can't read the linked folders."
+        item["private"] = True
         return dest.relative_to(p["root"]).as_posix()
 
     def _main(self):
@@ -1067,8 +1358,8 @@ class Batch:
                     ref = self._prepare(item)
                     req = self.request.replace("{item}", item["name"]) if "{item}" in self.request \
                         else f"{self.request}\n\nThis run is for: {item['name']}"
-                    run = Run(ps, req, item={"name": item["name"], "ref": ref, "outdir": item["outdir"]},
-                              batch_id=self.id)
+                    run = Run(ps, req, item={"name": item["name"], "ref": ref, "outdir": item["outdir"],
+                                             "private": bool(item.get("private"))}, batch_id=self.id)
                     (Path(ps.project["root"]) / item["outdir"]).mkdir(parents=True, exist_ok=True)
                 ps.run = run
                 item["run_id"] = run.id
@@ -1096,6 +1387,8 @@ class Batch:
             self.finished = now_iso()
             self.save()
             BUS.publish("notice", pid=self.pid, text=f"Batch finished: {len(self.items)} items.", level="done")
+            ps.queue_recap(f"A batch finished. Request: {short(self.request, 1500)}\nItems:\n" + "\n".join(
+                f"- {i['name']}: {i.get('verdict') or i['status']}, saved in {i.get('outdir')}" for i in self.items[:60]))
         except Exception as exc:
             self.status = "failed"
             self.save()

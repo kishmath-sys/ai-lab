@@ -121,8 +121,8 @@ def main():
         say(f"Copied {copy_program()} files.")
 
     head("Python packages")
-    run([sys.executable, "-m", "pip", "install", "--user", "--upgrade", "--quiet", "python-docx", "pytest"])
-    say("Added python-docx (Word copies) and pytest (code checks).")
+    run([sys.executable, "-m", "pip", "install", "--user", "--upgrade", "--quiet", "python-docx", "pypdf", "pytest"])
+    say("Added python-docx (Word copies), pypdf (privacy check for PDFs) and pytest (code checks).")
 
     head("Node.js")
     if not tool("npm"):

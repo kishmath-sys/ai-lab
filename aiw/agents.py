@@ -60,6 +60,8 @@ class Agent:
         self.label = self.acfg.get("label", key)
         self.practice = bool(self.cfg.get("practice_mode"))
         self.busy = False
+        self.block_linked = False  # set for batch items whose private originals must stay out of reach
+        self.side_task = False  # a recap: read only, no approval cards
         self.cancelled = False
         self._lock = threading.Lock()
 
@@ -124,10 +126,12 @@ class ClaudeAgent(Agent):
         if not base:
             return TurnResult(kind="missing", error="Claude Code is not installed or not on PATH. Run the installer again.")
         models = [self.acfg.get("lighter_model", "sonnet")] if lighter else list(self.acfg.get("best_models") or ["opus"])
-        permission = self.project.get("permission", "auto")
+        permission = "readonly" if self.side_task else self.project.get("permission", "auto")
         result = None
         for i, model in enumerate(models):
-            if permission == "ask":
+            if permission == "readonly":  # a side task like a recap: answer in text, no file tools, no cards
+                result = self._run_once(base, model, prompt, thinking, "readonly")
+            elif permission == "ask":
                 result = self._run_once(base, model, prompt, thinking, "plan")
                 if result.ok and not self.cancelled:
                     choice = self.hub.ask(self.project["id"], self.key, "plan", f"{self.label} plan",
@@ -152,13 +156,17 @@ class ClaudeAgent(Agent):
         args = list(base) + ["-p", CLAUDE_INSTRUCTION, "--output-format", "stream-json", "--verbose",
                              "--model", model]
         if mode == "auto":
-            args += ["--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_TOOLS]
+            tools = CLAUDE_TOOLS if not self.project.get("ask_commands") else CLAUDE_TOOLS.replace("Bash,", "")
+            args += ["--permission-mode", "acceptEdits", "--allowedTools", tools]
+        elif mode == "readonly":
+            args += ["--permission-mode", "default", "--allowedTools", "Read,Glob,Grep,LS",
+                     "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit"]
         else:
             args += ["--permission-mode", "plan"]
         effort_ok = self.acfg.get("effort_flag_ok")
         if effort_ok is not False and thinking:
             args += ["--effort", thinking]
-        for linked in self.project.get("linked") or []:
+        for linked in ([] if self.block_linked else self.project.get("linked") or []):
             if linked.get("path") and Path(linked["path"]).exists():
                 args += ["--add-dir", linked["path"]]  # read access; the prompt tells it not to change them
         if self.session_id:
@@ -347,7 +355,7 @@ class ACPAgent(Agent):
 
     # ---------------------------------------------------------------- model and mode
     def _apply(self, lighter, thinking):
-        want = (bool(lighter), thinking, self.project.get("permission", "auto"))
+        want = (bool(lighter), thinking, "plan" if self.side_task else self.project.get("permission", "auto"))
         if self.applied == want:
             return
         info = self.session_info or {}
@@ -471,10 +479,12 @@ class ACPAgent(Agent):
                 self.emit("plan", entries=entries)
 
     def _linked(self, path):
+        if self.block_linked:
+            return False
         return any(inside(l["path"], path) for l in self.project.get("linked") or [] if l.get("path"))
 
     def _on_request(self, method, params):
-        permission = self.project.get("permission", "auto")
+        permission = "plan" if self.side_task else self.project.get("permission", "auto")
         if method == "fs/read_text_file":
             path = Path(params.get("path", ""))
             if not inside(self.root, path) and not self._linked(path):
@@ -520,7 +530,12 @@ class ACPAgent(Agent):
             if tkind in ("read", "search", "think", "fetch"):
                 return pick(["allow_once", "allow_always"]) or {"outcome": {"outcome": "cancelled"}}
             return pick(["reject_once", "reject_always"]) or {"outcome": {"outcome": "cancelled"}}
-        if permission == "auto" and all_inside:
+        command = tkind == "execute" or (not locations and not reading)
+        if permission == "auto" and command and all_inside and not self.project.get("ask_commands"):
+            # "On their own" lets AIs run commands. A command isn't fenced into the folder, so say what ran.
+            self.emit("tool", title=f"Ran without asking: {title}", status="completed")
+            return pick(["allow_once", "allow_always"]) or {"outcome": {"outcome": "cancelled"}}
+        if permission == "auto" and all_inside and not command:
             self.emit("tool", title=f"Allowed: {title}", status="completed")
             return pick(["allow_once", "allow_always"]) or {"outcome": {"outcome": "cancelled"}}
         detail = title + ("\nFiles: " + ", ".join(locations) if locations else "")

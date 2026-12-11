@@ -18,7 +18,7 @@ from . import privacy, projects as P, settings as S, usage
 from .acp import ACPClient, ACPError
 from .agents import python_exe
 from .bus import BUS
-from .engine import hub
+from .engine import ACTIVE, hub
 from .notify import draft_to_eml
 from . import updater
 from .util import APP_DIR, NO_WINDOW, clean_env, data_dir, find_tool, inside
@@ -234,6 +234,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._file(ps.project, self._q())
             if path == "/api/usage":
                 return self._send(200, usage.snapshot())
+            if path == "/api/recaps":
+                from . import recaps
+                pid = self._q().get("pid", "")
+                own = (P.load(pid) or {}).get("recap_file") if pid else None
+                return self._send(200, {"recaps": recaps.list_all(), "own": own, "folder": str(recaps.folder())})
             if path == "/api/update/check":
                 return self._send(200, {"version": VERSION, "update": updater.find_update()})
             return self._send(404, {"error": "Not found."})
@@ -313,6 +318,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, p)
             if path == "/api/upload":
                 return self._send(200, self._upload(body))
+            if path == "/api/recaps/open":
+                from . import recaps
+                open_path(recaps.folder())
+                return self._send(200, {"ok": True})
             if path == "/api/settings":
                 changes = body or {}
                 changes.pop("gmail", None)
@@ -406,7 +415,8 @@ class Handler(BaseHTTPRequestHandler):
         p = ps.project
         if rest == "update":
             allowed = {k: body[k] for k in ("name", "flow", "addons", "permission", "agents", "panels", "checks",
-                                            "hint", "commands", "always_replace_names", "root", "notes", "layout", "canvas")
+                                            "hint", "commands", "always_replace_names", "root", "notes", "layout", "canvas",
+                                            "ask_commands", "past")
                        if k in body}
             if "notes" in allowed:
                 allowed["notes"] = self._sanitize(ps.project, allowed["notes"] or "", body.get("decisions"))
@@ -459,6 +469,19 @@ class Handler(BaseHTTPRequestHandler):
         if rest == "batch_preview":
             from .engine import batch_items
             return self._send(200, {"items": batch_items(p, body.get("source"))})
+        if rest == "discuss":
+            topic = self._sanitize(p, body.get("topic", "") or "", body.get("decisions")).strip()
+            flow = dict(p.get("flow") or {}, chat_rounds=int(body.get("rounds") or 3),
+                        summarizer=body.get("summarizer") or "")
+            P.save(dict(p, flow=flow))
+            ps.reload()
+            try:
+                return self._send(200, ps.start_discussion(topic, body.get("rounds"), body.get("summarizer")))
+            except RuntimeError as exc:
+                return self._send(409, {"error": str(exc)})
+        if rest == "discuss_stop":
+            ps.stop_discussion()
+            return self._send(200, {"ok": True})
         if rest == "message":
             text = self._sanitize(p, body.get("text", ""), body.get("decisions"))
             if body.get("attachments"):
@@ -489,12 +512,13 @@ class Handler(BaseHTTPRequestHandler):
                 run.paused = False
                 run.save()
             elif action == "stop_all":
+                ps.stop_discussion()
                 if run:
                     run.stop()
                 for k in list(ps.agents):
                     ps.stop_agent(k)
             elif action == "clear_panel":
-                ps.clear_transcript(agent)
+                return self._send(200, {"ok": True, "fresh": ps.clear_transcript(agent)})
             return self._send(200, {"ok": True})
         if rest == "answer":
             return self._send(200, {"ok": ps.answer(body.get("id"), body.get("value"))})
@@ -522,8 +546,12 @@ class Handler(BaseHTTPRequestHandler):
             open_path(eml)
             return self._send(200, {"ok": True, "eml": eml.name})
         if rest == "remove":
-            P.remove_from_list(pid)
-            return self._send(200, {"ok": True})
+            if (ps.run and ps.run.status in ACTIVE) or (ps.batch and ps.batch.status == "running"):
+                return self._send(409, {"error": "Stop the run in this project first."})
+            msg = P.remove_project(pid, recycle=bool(body.get("recycle")))
+            h.states.pop(pid, None)
+            BUS.publish("projects")
+            return self._send(200, {"ok": True, "message": msg})
         return self._send(404, {"error": "Not found."})
 
 

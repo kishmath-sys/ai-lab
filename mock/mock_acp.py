@@ -60,7 +60,7 @@ def handle_prompt(rid, params):
         update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": rel, "status": "completed"})
 
     text, err = do_work(NAME, prompt, cwd, write)
-    if err == "limit":
+    if err:
         send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": text}})
         return
     for piece in [text[i:i + 40] for i in range(0, len(text), 40)]:

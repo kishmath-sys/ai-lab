@@ -1,9 +1,10 @@
 """Checks the app runs itself, with the proof saved, so a pass never rests on an AI's word alone.
 
-Each run ends as:
-  verified   - every check ran and passed
+Each run ends as (the window shows these as Checks passed, A check failed and Not fully checked):
+  verified   - every check this kind of project needs ran and passed
   refuted    - a check failed, or an AI changed the tests the checks rely on
-  unverified - nothing could be checked for this kind of work
+  unverified - a check this kind of project needs couldn't run (for example no tests found), or nothing ran
+These checks catch common problems. Passing them doesn't prove the work is correct or complete.
 """
 import json
 import re
@@ -115,12 +116,20 @@ def run_checks(project, run_id, changed, tests_before):
             add("Tests left as they were", "pass", "No existing test was changed.")
 
     ran = [r for r in results if r["status"] in ("pass", "fail")]
-    if not ran:
-        verdict = "unverified"
-    elif any(r["status"] == "fail" for r in ran):
+    skipped = [r for r in results if r["status"] == "skip"]
+    reason = ""
+    if any(r["status"] == "fail" for r in ran):
         verdict = "refuted"
+        reason = "Failed: " + ", ".join(r["check"] for r in ran if r["status"] == "fail")
+    elif not ran:
+        verdict = "unverified"
+        reason = "Nothing could be checked for this kind of work."
+    elif skipped:  # a check this project needs didn't run, so don't call it a pass
+        verdict = "unverified"
+        reason = "Didn't run: " + "; ".join(f"{r['check']} ({r['detail']})" for r in skipped)
     else:
         verdict = "verified"
-    summary = {"run": run_id, "at": now_iso(), "verdict": verdict, "results": results, "proof_folder": str(proof)}
+    summary = {"run": run_id, "at": now_iso(), "verdict": verdict, "reason": reason, "results": results,
+               "proof_folder": str(proof)}
     write_json(proof / "checks.json", summary)
     return summary

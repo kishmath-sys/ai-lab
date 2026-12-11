@@ -38,7 +38,7 @@ def main():
         out({"type": "result", "subtype": "success", "is_error": False, "result": text, "session_id": sid})
         return 0
     text, err = do_work("claude", prompt, cwd, write)
-    if err == "limit":
+    if err:
         out({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": text,
              "session_id": sid})
         sys.stderr.write(text + "\n")
