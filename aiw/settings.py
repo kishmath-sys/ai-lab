@@ -52,6 +52,7 @@ DEFAULTS = {
     "presets": {},
     "turn_timeout_minutes": 45,
     "window_browser": "auto",
+    "recap_writer": "claude",
 }
 
 

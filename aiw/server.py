@@ -234,6 +234,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._file(ps.project, self._q())
             if path == "/api/usage":
                 return self._send(200, usage.snapshot())
+            if path == "/api/recaps":
+                from . import recaps
+                return self._send(200, {"recaps": recaps.list_all(), "folder": str(recaps.folder())})
             if path == "/api/update/check":
                 return self._send(200, {"version": VERSION, "update": updater.find_update()})
             return self._send(404, {"error": "Not found."})
@@ -313,6 +316,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, p)
             if path == "/api/upload":
                 return self._send(200, self._upload(body))
+            if path == "/api/recaps/open":
+                from . import recaps
+                open_path(recaps.folder())
+                return self._send(200, {"ok": True})
             if path == "/api/settings":
                 changes = body or {}
                 changes.pop("gmail", None)
@@ -407,7 +414,7 @@ class Handler(BaseHTTPRequestHandler):
         if rest == "update":
             allowed = {k: body[k] for k in ("name", "flow", "addons", "permission", "agents", "panels", "checks",
                                             "hint", "commands", "always_replace_names", "root", "notes", "layout", "canvas",
-                                            "ask_commands")
+                                            "ask_commands", "past")
                        if k in body}
             if "notes" in allowed:
                 allowed["notes"] = self._sanitize(ps.project, allowed["notes"] or "", body.get("decisions"))

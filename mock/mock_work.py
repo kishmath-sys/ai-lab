@@ -33,7 +33,7 @@ def once(cwd, name):
 
 
 def role_of(prompt):
-    for words, role in (("Your step: you checked the work", "check"), ("Your step: lead the team", "team_plan"), ("Your step: do your team task", "team_task"),
+    for words, role in (("You keep a short recap of this project", "recap"), ("Your step: you checked the work", "check"), ("Your step: lead the team", "team_plan"), ("Your step: do your team task", "team_task"),
                         ("Your step: combine.", "team_combine")):
         if words in prompt:
             return role
@@ -84,6 +84,9 @@ def do_work(name, prompt, cwd, write):
     if f"[limit-{name}]" in low:
         return f"You've hit your usage limit for {name}. Try again at 5:00 PM.", "limit"
     time.sleep(float(os.environ.get("AIW_MOCK_DELAY", "0.05")))
+    if role == "recap":
+        return ("# Recap\n\n## Goal\nPractice work made with stand-in AIs.\n\n## What was made\n- lesson.html\n\n"
+                "## Decisions\n- Keep it short.\n\n## Open items\n- None.\n"), None
     if role == "team_plan":
         team = re.search(r"The team is: ([^.]+)\.", prompt)
         names = [n.strip() for n in (team.group(1) if team else name).split(",")]

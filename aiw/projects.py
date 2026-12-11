@@ -31,11 +31,12 @@ ADDONS = {
     "privacy": "Privacy check",
     "undo": "Undo points",
     "lighter_drafts": "Lighter model drafts",
+    "recap": "Project recap",
 }
 
 
 def _addons(**on):
-    base = {"accessibility": False, "word_copy": False, "privacy": True, "undo": True,
+    base = {"accessibility": False, "word_copy": False, "privacy": True, "undo": True, "recap": True,
             "lighter_drafts": False}
     base.update(on)
     return base

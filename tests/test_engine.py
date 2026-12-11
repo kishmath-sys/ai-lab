@@ -467,8 +467,11 @@ def test_remove_project_and_clear(env):
     h.start_run(p["id"], "Make a lesson", [])
     ps = h.state(p["id"])
     wait_run(ps)
-    # Clear outside a run starts the AI fresh
     ag = ps.agent("claude")
+    end = time.time() + 30
+    while time.time() < end and (ag.busy or ps.chat_busy or not P.load(p["id"]).get("recap_file")):
+        time.sleep(0.1)  # let the project recap finish first
+    # Clear outside a run starts the AI fresh
     ag.session_id = "some-session"
     assert ps.clear_transcript("claude") is True and ag.session_id is None
     records = data_dir() / "projects" / p["id"]
@@ -502,3 +505,29 @@ def test_open_chat_discussion_with_summary(env):
     labels = [m.get("text") for a in ps.project["agents"] for m in ps.transcripts.get(a, []) if m.get("role") == "turn"]
     assert sum(1 for x in labels if x == "Discussion round 2 of 2") == len(ps.project["agents"]), labels
     assert "Summary" in labels
+
+
+def test_project_recaps(env):
+    from aiw import projects as P, recaps
+    p = make(env, "course_materials", name="Fractions unit")
+    h = env["E"].hub()
+    h.start_run(p["id"], "Make a lesson on fractions", [])
+    ps = h.state(p["id"])
+    wait_run(ps)
+    end = time.time() + 30
+    while time.time() < end and not P.load(p["id"]).get("recap_file"):
+        time.sleep(0.1)
+    name = P.load(p["id"])["recap_file"]
+    assert name == "Fractions unit.md"
+    text = recaps.read(name)
+    assert "## Goal" in text and "Updated" in text
+    assert not (Path(p["root"]) / "lesson.html").read_text().count("recap")  # the recap turn made no files
+    listed = recaps.list_all()
+    assert [r["file"] for r in listed] == ["Fractions unit.md"]
+    # a new project brings it in; the AIs get it, with names replaced
+    (recaps.folder() / name).write_text(text + "\nAsked by Jordan Ellis (jellis@example.edu).\n")
+    q = make(env, "course_materials", name="Decimals unit")
+    q = P.save(dict(P.load(q["id"]), past=[name])) or P.load(q["id"])
+    ctx = "\n".join(env["E"].context_parts(P.load(q["id"])))
+    assert "Fractions unit" in ctx and "## Goal" in ctx
+    assert "jellis@example.edu" not in ctx

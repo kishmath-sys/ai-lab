@@ -152,6 +152,11 @@ def context_parts(p, linked_ok=True):
     if linked:
         out.append("Linked folders you may read but must never change, move or delete:\n"
                    + "\n".join(f"- {x}" for x in linked))
+    if p.get("past"):
+        from . import recaps
+        text = recaps.context(p)
+        if text:
+            out.append(text)
     return out
 
 
@@ -238,11 +243,16 @@ class ProjectState:
         with self._lock:
             self.transcripts[agent] = []
         self.save_transcripts()
+        if self.run and self.run.status in ACTIVE:
+            return False  # in a run, Clear only clears the panel
         ag = self.agents.get(agent)
-        if ag and not ag.busy and not (self.run and self.run.status in ACTIVE) and hasattr(ag, "new_context"):
+        if not ag or not hasattr(ag, "new_context"):
+            return True  # no conversation yet
+        if ag.busy or agent in self.chat_busy:
+            ag.reset_pending = True  # it's answering right now: start fresh as soon as it finishes
+        else:
             ag.new_context()
-            return True
-        return False
+        return True
 
     # ---------------------------------------------------------------- cards that wait for you
     def ask(self, agent, kind, title, detail, options):
@@ -355,6 +365,9 @@ class ProjectState:
         self.hub.emit(self.pid, agent_key, "turn_end")
         if not res.ok:
             self.hub.emit(self.pid, agent_key, "error", text=res.error)
+        if getattr(agent, "reset_pending", False):  # you pressed Clear while it was answering
+            agent.reset_pending = False
+            agent.new_context()
         BUS.publish("usage", usage=usage.snapshot())
         return res
 
@@ -451,6 +464,9 @@ class ProjectState:
                 BUS.publish("files", pid=self.pid)
                 d["file"] = fname
                 d["summary"] = res.text.strip()
+                self.queue_recap(f"An open chat discussion finished ({n} rounds). "
+                                 + (f"Question: {d['topic']}\n" if d["topic"] else "")
+                                 + f"Summary saved as {fname}:\n{short(res.text, 4000)}")
             else:
                 d["error"] = f"{lab(s)} couldn't write the summary."
             d["status"] = "done"
@@ -464,6 +480,64 @@ class ProjectState:
             d["finished"] = now_iso()
             self.save_transcripts()
             self._disc_publish()
+
+    # ---------------------------------------------------------------- project recap
+    def queue_recap(self, happened):
+        """Update this project's recap in the background after a run, batch or discussion."""
+        if not self.project.get("addons", {}).get("recap", True):
+            return
+        threading.Thread(target=self._recap_main, args=(happened,), daemon=True).start()
+
+    def _recap_main(self, happened):
+        from . import recaps
+        p = self.project
+        key = recaps.writer(p)
+        if not key:
+            return
+        end = time.time() + 600
+        while True:  # wait until that AI is free
+            with self._lock:
+                ag = self.agent(key)
+                if key not in self.chat_busy and not ag.busy and not (self.run and self.run.status in ACTIVE):
+                    self.chat_busy.add(key)
+                    break
+            if time.time() > end:
+                return
+            time.sleep(0.5)
+        saved = (getattr(ag, "session_id", None), getattr(ag, "applied", None))
+        try:
+            current = recaps.read(p["recap_file"]) if p.get("recap_file") else ""
+            ag.new_context()  # a side task in its own conversation
+            ag.side_task = True
+            self.hub.emit(self.pid, key, "turn_start", label="Project recap")
+            BUS.publish("agent_state", pid=self.pid, agent=key, state="working")
+            res = ag.run_turn(recaps.prompt(p, current, happened), lighter=True,
+                              thinking=S.load().get("thinking", "medium"))
+            self.hub.emit(self.pid, key, "turn_end")
+            if res.ok and (res.text or "").strip() and P.load(self.pid):  # skip if the project was removed meanwhile
+                name = recaps.save(p, res.text)
+                if p.get("recap_file") != name:
+                    P.save(dict(P.load(self.pid), recap_file=name))
+                    self.reload()
+                self.hub.emit(self.pid, key, "system", text=f"Updated the project recap: Recaps/{name}")
+                BUS.publish("recaps", pid=self.pid)
+            elif not res.ok:
+                self.hub.emit(self.pid, key, "system", text=f"Couldn't update the project recap: {short(res.error, 300)}")
+        except Exception as exc:  # a recap must never disturb the work
+            self.hub.emit(self.pid, key, "system", text=f"Couldn't update the project recap: {exc}")
+        finally:
+            ag.side_task = False
+            if getattr(ag, "reset_pending", False):  # you pressed Clear meanwhile: stay fresh
+                ag.reset_pending = False
+                ag.new_context()
+            else:
+                ag.session_id = saved[0]
+                if hasattr(ag, "applied"):
+                    ag.applied = saved[1]
+            with self._lock:
+                self.chat_busy.discard(key)
+            BUS.publish("agent_state", pid=self.pid, agent=key, state="idle")
+            self.save_transcripts()
 
     def stop_discussion(self):
         self.disc_stop = True
@@ -632,6 +706,8 @@ class Run:
             else:
                 self._relay()
             self._finish()
+            if not self.batch_id:
+                self.ps.queue_recap(self._recap_note())
         except Stop:
             self.status = "stopped"
             self.current = None
@@ -652,6 +728,15 @@ class Run:
             BUS.publish("files", pid=self.pid)
             BUS.publish("usage", usage=usage.snapshot())
             self.done_event.set()
+
+    def _recap_note(self):
+        lines = [f"A run finished. Request: {short(self.request, 2000)}",
+                 f"Flow: {self.flow.get('mode', 'relay')}. Result of the app's checks: {self.verdict or 'none'}.",
+                 "Files made or changed: " + (", ".join(sorted(self.changed)[:40]) or "none")]
+        for h in self.history[-4:]:
+            if h.get("agent") != "you":
+                lines.append(f"{h.get('label')}: {short(h.get('text') or '', 700)}")
+        return "\n".join(lines)
 
     def _usage_report(self):
         """Roughly how much of each AI's 5-hour window this run used."""
@@ -1302,6 +1387,8 @@ class Batch:
             self.finished = now_iso()
             self.save()
             BUS.publish("notice", pid=self.pid, text=f"Batch finished: {len(self.items)} items.", level="done")
+            ps.queue_recap(f"A batch finished. Request: {short(self.request, 1500)}\nItems:\n" + "\n".join(
+                f"- {i['name']}: {i.get('verdict') or i['status']}, saved in {i.get('outdir')}" for i in self.items[:60]))
         except Exception as exc:
             self.status = "failed"
             self.save()
