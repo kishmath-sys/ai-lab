@@ -232,9 +232,15 @@ class ProjectState:
             write_json(P.project_data_dir(self.pid) / "panels.json", self.transcripts)
 
     def clear_transcript(self, agent):
+        """Clear a panel. Outside a run, the AI also starts a fresh conversation."""
         with self._lock:
             self.transcripts[agent] = []
         self.save_transcripts()
+        ag = self.agents.get(agent)
+        if ag and not ag.busy and not (self.run and self.run.status in ACTIVE) and hasattr(ag, "new_context"):
+            ag.new_context()
+            return True
+        return False
 
     # ---------------------------------------------------------------- cards that wait for you
     def ask(self, agent, kind, title, detail, options):

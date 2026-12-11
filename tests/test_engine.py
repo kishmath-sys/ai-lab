@@ -457,3 +457,27 @@ def test_checks_say_when_tests_were_skipped(env):
     assert run.status == "done"
     assert run.checks["verdict"] == "unverified", run.checks
     assert "Tests" in run.checks["reason"]
+
+
+def test_remove_project_and_clear(env):
+    from aiw import projects as P
+    from aiw.util import data_dir
+    p = make(env, "course_materials", name="Old project")
+    h = env["E"].hub()
+    h.start_run(p["id"], "Make a lesson", [])
+    ps = h.state(p["id"])
+    wait_run(ps)
+    # Clear outside a run starts the AI fresh
+    ag = ps.agent("claude")
+    ag.session_id = "some-session"
+    assert ps.clear_transcript("claude") is True and ag.session_id is None
+    records = data_dir() / "projects" / p["id"]
+    assert records.exists() and (records / "undo").exists()
+    msg = P.remove_project(p["id"], recycle=False)
+    assert p["id"] not in [x["id"] for x in P.list_projects()]
+    assert not records.exists() and Path(p["root"]).exists()
+    assert "kept" in msg
+    # a risky folder is never sent to the Recycle Bin
+    q = make(env, "blank", name="Risky", folder=str(env["tmp"]))
+    assert "kept" in P.remove_project(q["id"], recycle=True)
+    assert env["tmp"].exists()

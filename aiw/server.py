@@ -18,7 +18,7 @@ from . import privacy, projects as P, settings as S, usage
 from .acp import ACPClient, ACPError
 from .agents import python_exe
 from .bus import BUS
-from .engine import hub
+from .engine import ACTIVE, hub
 from .notify import draft_to_eml
 from . import updater
 from .util import APP_DIR, NO_WINDOW, clean_env, data_dir, find_tool, inside
@@ -495,7 +495,7 @@ class Handler(BaseHTTPRequestHandler):
                 for k in list(ps.agents):
                     ps.stop_agent(k)
             elif action == "clear_panel":
-                ps.clear_transcript(agent)
+                return self._send(200, {"ok": True, "fresh": ps.clear_transcript(agent)})
             return self._send(200, {"ok": True})
         if rest == "answer":
             return self._send(200, {"ok": ps.answer(body.get("id"), body.get("value"))})
@@ -523,8 +523,12 @@ class Handler(BaseHTTPRequestHandler):
             open_path(eml)
             return self._send(200, {"ok": True, "eml": eml.name})
         if rest == "remove":
-            P.remove_from_list(pid)
-            return self._send(200, {"ok": True})
+            if (ps.run and ps.run.status in ACTIVE) or (ps.batch and ps.batch.status == "running"):
+                return self._send(409, {"error": "Stop the run in this project first."})
+            msg = P.remove_project(pid, recycle=bool(body.get("recycle")))
+            h.states.pop(pid, None)
+            BUS.publish("projects")
+            return self._send(200, {"ok": True, "message": msg})
         return self._send(404, {"error": "Not found."})
 
 

@@ -61,6 +61,9 @@ async function boot() {
   connect();
   checkUpdate(); setInterval(checkUpdate, 120000);
   setupDropAndPaste();
+  // The left menu stays in view below the top bar; it needs the top bar's height, which can change.
+  const setTop = () => document.documentElement.style.setProperty("--toph", ($("#top")?.offsetHeight || 64) + "px");
+  setTop(); if (window.ResizeObserver) new ResizeObserver(setTop).observe($("#top"));
 }
 async function checkUpdate() {
   try { const r = await api("/api/update/check"); G.update = r.update; renderUpdateBanner(); } catch (e) { /* offline is fine */ }
@@ -309,7 +312,8 @@ function viewWorkspace() {
       <span class="pill">${esc(G.st.templates[p.template]?.label || "")}</span>
       <span class="pill">${{auto: "AIs work on their own", ask: "Ask me first", plan: "Plan only"}[p.permission]}${p.ask_commands && p.permission === "auto" ? ", asks before commands" : ""}</span>
       <div class="grow"></div>
-      <button class="btn small" id="openFolder">Open project folder</button></div>
+      <button class="btn small" id="openFolder">Open project folder</button>
+      <button class="btn small danger" id="removeProj">Remove project</button></div>
     <div class="row small" id="ctxRow"></div>
     <section class="card" id="reqCard" aria-label="${chat ? "Ask the AIs" : "Request"}"></section>
     <div id="runArea" class="col"></div>
@@ -321,6 +325,7 @@ function viewWorkspace() {
         <p class="sr" id="linkText"></p></div></div>` :
       `<div class="panels" id="panels">${p.agents.map(a => `<section class="panel" id="panel-${a}" aria-label="${esc(label(a))} panel"></section>`).join("")}</div>`}`;
   $("#openFolder").onclick = () => guard(() => api(`/api/project/${G.pid}/open`, {}));
+  $("#removeProj").onclick = removeProjectDialog;
   renderContext(); renderRequest(); renderRunArea();
   for (const a of p.agents) renderPanel(a, true);
   if (layout() === "canvas") setupBoard();
@@ -431,6 +436,29 @@ function setupBoard() {
       if (Math.abs(w - s.w) > 4 || Math.abs(h - s.h) > 4) { saveSpots({[a]: Object.assign(s, {w, h})}); drawLinks(); } } });
     proj().agents.forEach(a => { const el = $(`#panel-${a}`); if (el) ro.observe(el); });
   }
+}
+function removeProjectDialog() {
+  const dlg = $("#dlg"); const p = proj();
+  if (active()) { toast("Stop the run in this project first."); return; }
+  dlg.innerHTML = `<div class="dh"><h2 id="dlg-title" style="margin:0">Remove ${esc(p.name)}?</h2>
+      <p class="muted" style="margin:4px 0 0">Its undo points, run records and proof are deleted either way.</p></div>
+    <div class="db"><fieldset style="border:0;margin:0;padding:0" class="col"><legend class="sr">What happens to the project folder</legend>
+      <label class="row" style="gap:10px;align-items:flex-start"><input type="radio" name="rmHow" value="list" checked><span><b>Remove it from the list only</b><br><span class="muted">The folder stays where it is: ${esc(p.root)}</span></span></label>
+      <label class="row" style="gap:10px;align-items:flex-start"><input type="radio" name="rmHow" value="recycle"><span><b>Also move its folder to the Recycle Bin</b><br><span class="muted">You can restore it from the Recycle Bin if you change your mind.</span></span></label>
+    </fieldset></div>
+    <div class="df"><div class="grow"></div><button class="btn" id="rmCancel">Cancel</button><button class="btn danger" id="rmGo">Remove project</button></div>`;
+  $("#rmCancel").onclick = () => dlg.close();
+  $("#rmGo").onclick = () => guard(async () => {
+    const recycle = dlg.querySelector("input[name=rmHow]:checked").value === "recycle";
+    const r = await api(`/api/project/${G.pid}/remove`, {recycle});
+    dlg.close();
+    await refreshState();
+    G.pid = G.st.projects[0]?.id || null; store.set("aiw.pid", G.pid || "");
+    if (G.pid) await loadProject(G.pid); else G.ps = null;
+    G.view = G.pid ? "workspace" : "new"; render();
+    toast(`${p.name} was removed. ${r.message || ""}`);
+  });
+  dlg.showModal(); $("#rmCancel").focus();
 }
 function renderContext() {
   const p = proj(); const row = $("#ctxRow"); if (!row) return;
@@ -801,7 +829,7 @@ function renderPanel(agent, header = true) {
         <span class="muted small">Best available model</span>
         <label><span class="sr">${esc(label(agent))} thinking level</span><select data-think>${THINK.map(t => `<option value="${t}" ${(panel.thinking || G.st.settings.thinking) === t ? "selected" : ""}>Thinking: ${t[0].toUpperCase() + t.slice(1)}</option>`).join("")}</select></label>
         <label class="row" style="gap:6px"><input type="checkbox" data-lighter ${panel.lighter ? "checked" : ""}> Lighter model</label>
-        <button class="btn small" data-clear title="Clear this panel">Clear</button>
+        <button class="btn small" data-clear title="Clear this panel and start this AI fresh">Clear</button>
       </div></div>
       <div class="tx" role="log" aria-live="off" tabindex="0" aria-label="${esc(label(agent))} messages"></div>
       <div class="pending"></div>
@@ -816,7 +844,10 @@ function renderPanel(agent, header = true) {
     });
     el.querySelector("[data-think]").onchange = e => savePanel({thinking: e.target.value});
     el.querySelector("[data-lighter]").onchange = e => savePanel({lighter: e.target.checked});
-    el.querySelector("[data-clear]").onclick = () => { G.ps.transcripts[agent] = []; control("clear_panel", agent); renderPanel(agent, false); };
+    el.querySelector("[data-clear]").onclick = () => guard(async () => {
+      G.ps.transcripts[agent] = []; renderPanel(agent, false);
+      const r = await api(`/api/project/${G.pid}/control`, {action: "clear_panel", agent});
+      toast(r.fresh ? `Cleared. ${label(agent)} starts fresh next time.` : `Cleared the panel. ${label(agent)} keeps its place in the current run.`); });
     const input = el.querySelector(`#msg-${agent}`);
     const send = () => sendMessage(agent, input.value).then(ok => { if (ok) input.value = ""; });
     el.querySelector("[data-send]").onclick = send;

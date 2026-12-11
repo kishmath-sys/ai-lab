@@ -11,8 +11,8 @@ import uuid
 from pathlib import Path
 
 from . import settings as S
-from .util import (MAX_UNDO_FILE, MAX_UNDO_TOTAL, data_dir, iter_project_files, now_iso, read_json, safe_id,
-                   slugify, write_json)
+from .util import (MAX_UNDO_FILE, MAX_UNDO_TOTAL, data_dir, inside, iter_project_files, now_iso, read_json,
+                   safe_id, slugify, write_json)
 
 _LOCK = threading.RLock()
 
@@ -190,6 +190,25 @@ def remove_from_list(pid):
     with _LOCK:
         ids = [i for i in (read_json(_registry_path(), []) or []) if i != pid]
         write_json(_registry_path(), ids)
+
+
+def remove_project(pid, recycle=False):
+    """Take a project off the list and delete the app's records for it (undo points, runs, proof).
+    With recycle, its folder goes to the Recycle Bin. Returns a short message about the folder."""
+    p = load(pid)
+    remove_from_list(pid)
+    if pid and "/" not in pid and "\\" not in pid and pid not in (".", ".."):  # only this project's own records
+        shutil.rmtree(data_dir() / "projects" / pid, ignore_errors=True)
+    if not p or not recycle:
+        return "Its folder was kept." if p else ""
+    root = Path(p["root"])
+    risky = (not root.is_dir() or root == Path.home() or root.parent == root or len(root.resolve().parts) < 3
+             or inside(root, data_dir()) or root.resolve() == Path(S.load()["projects_dir"]).resolve())
+    if risky:
+        return "Its folder was kept, because it isn't a normal project folder."
+    from .util import recycle as _recycle
+    return "Its folder is in the Recycle Bin." if _recycle(root) else \
+        "Its folder was kept (moving it to the Recycle Bin works on Windows only, or Windows refused)."
 
 
 # ---------------------------------------------------------------------- undo points
