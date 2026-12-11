@@ -30,17 +30,19 @@ It works for almost anything: course materials, research reports, coding project
 | **Panels or canvas** | Claude Code, Codex and Antigravity (plus optional GitHub Copilot) side by side, or as movable cards on a canvas with arrows showing how work flows |
 | **Flows you choose** | Relay (research, build, check), discussion, draft and merge, team, or open chat. Rearrange steps in the flow builder |
 | **Team mode** | A leader AI splits a big job into tasks, the others work on them at the same time, and the leader combines the parts |
-| **They check each other** | The checker can send work back. The app also runs its own checks (files made, accessibility scan, tests) and keeps the proof |
+| **They check each other** | The checker approves or sends work back, and a reviewer that fails or won't decide stops and asks you. The app also runs its own checks (files made, accessibility scan, tests), keeps the proof, and says plainly when a check couldn't run |
 | **Templates** | Course materials, research, vibe coding, team project, open chat, email drafting, course site content (D2L Brightspace, Canvas, Moodle, Blackboard), blank |
 | **Privacy check** | Before every prompt, finds names near grades, emails, phone numbers and ID numbers so you can remove or replace them. Runs only on your computer |
 | **Drag and drop** | Drop files or images onto the request box, paste a screenshot with Ctrl+V, or drop a folder to link it |
+| **Open chat discussions** | The AIs discuss a question for the number of rounds you pick, then one of them writes a summary that's saved as a file |
+| **Project recaps** | A one-page recap of each project, updated after every run, that you can bring into new projects |
 | **Batch runs** | One run for each file in a folder or each line of a list, each saved in its own folder |
 | **Linked folders and notes** | Give a project read-only access to a folder, and standing instructions every AI follows |
 | **Usage awareness** | Usage left for each AI, usage per run, a lighter-model switch, and automatic handoff to a backup AI when one runs low |
 | **Undo points** | A snapshot before every run, so you can roll back with one click |
 | **Windows notifications** | A pop-up when a run finishes or an AI needs you, so you can work in other windows |
 | **Accessible** | Checked against WCAG 2.1 AA on every screen: keyboard use throughout, screen reader announcements, high contrast mode |
-| **Extras** | Word copies of HTML files and email drafts that open in Outlook unsent |
+| **Extras** | Simple Word copies of HTML pages (text, headings, lists and tables), email drafts that open in Outlook unsent, and Remove project with a Recycle Bin option |
 | **Practice mode** | Stand-in AIs let you learn the app without spending any usage |
 | **One-click updates** | Download a newer release and press Install update |
 
@@ -125,8 +127,10 @@ Because those official tools sign in with your own subscriptions, there are no A
 
 - **Nothing goes to us.** There is no AI Workspace server, account, analytics or tracking. Your prompts and files go only to the AI tools you turn on, under those companies' own terms.
 - **Privacy check.** Every prompt and attachment is scanned on your computer before it is sent. It is a pattern check, not a guarantee, so read what it shows you.
-- **The AIs stay in the project folder.** Choose *On their own*, *Ask me first* or *Plan only* for each project, and roll back any run with an undo point.
-- **Linked folders are read only.** Codex, Antigravity and Copilot are blocked from changing them. Claude Code is told not to change them, so link copies of anything important.
+- **What the AIs may do.** Choose *On their own*, *Ask me first* or *Plan only* for each project in the flow builder, and roll back any run with an undo point. Plan only saves nothing, and Ask me first asks before changes.
+- **What is enforced and what isn't.** Codex, Antigravity and Copilot are blocked from writing outside the project folder and from changing linked folders. Claude Code is limited to the project folder and linked folders by its own settings, and is told not to change linked folders. Commands an AI runs aren't fenced in by AI Workspace, so turn on **Ask before an AI runs a command** for a project if that matters, and link copies of anything important.
+- **Batch runs with private details.** When a batch item's file has private details, the AIs get a copy with them replaced and can't read the linked originals during that item.
+- **What "Checks passed" means.** The app's own checks catch common problems, such as no files made, accessibility errors or failing tests. Passing them doesn't prove the work is right, so look it over.
 - **Your settings stay local** in `%APPDATA%\AI Workspace`. No passwords or keys are stored.
 
 ## Status
@@ -168,7 +172,7 @@ tests/      Engine tests and click-through tests (Playwright)
 install.py  Windows installer
 ```
 
-No outside Python packages are needed to run it. python-docx adds Word copies and pytest runs the tests.
+No outside Python packages are needed to run it. python-docx adds Word copies, pypdf lets the privacy check read PDFs, and pytest runs the tests.
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 

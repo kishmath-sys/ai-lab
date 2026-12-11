@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.4
+
+Stabilization, following an outside review:
+- Plan only never saves files an AI pastes into its reply; Ask me first asks first (runs and open chat)
+- A check with no verdict is asked once more, then you decide; a reviewer that fails in draft and merge is never counted as approval
+- "Checks passed" only when every check the project needs ran; otherwise "Not fully checked" with what didn't run
+- Ask before an AI runs a command option; commands that run on their own are shown; permissions and add-ons editable in the flow builder
+- Privacy check reads PDFs (pypdf); batch items with private details can't reach the linked originals
+- Word copy renamed Simple Word copy; README and how-to say plainly what is enforced and what isn't
+- Windows: undo copies take turns, writes retry on brief file locks, the update test honors its Downloads folder
+
+New:
+- Open chat discussion for a set number of rounds, with an automatic summary saved as a file
+- Project recaps in a Recaps folder, which you can bring into other projects
+- Remove project, with an option to send the folder to the Recycle Bin
+- Clear also starts that AI fresh; the left menu stays in view while scrolling
+
 ## 1.3
 
 - Canvas layout: movable AI cards with arrows that follow the flow, keyboard moving, saved per project

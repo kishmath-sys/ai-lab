@@ -482,9 +482,9 @@ function renderDisc() {
   const box = $("#discBox"); if (!box) return;
   const p = proj(); const d = G.ps.discussion; const running = d && d.status === "running";
   const f = p.flow || {};
-  const sumNow = p.agents.includes(f.summarizer) ? f.summarizer : (p.agents.includes("claude") ? "claude" : p.agents[0]);
+  const sumNow = running ? d.summarizer : p.agents.includes(f.summarizer) ? f.summarizer : (p.agents.includes("claude") ? "claude" : p.agents[0]);
   box.innerHTML = `<div class="row" role="group" aria-label="Discussion">
-      <label class="row">Discuss for <select id="discRounds" ${running ? "disabled" : ""}>${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${(f.chat_rounds || 3) === n ? "selected" : ""}>${n}</option>`).join("")}</select> rounds</label>
+      <label class="row">Discuss for <select id="discRounds" ${running ? "disabled" : ""}>${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${(running ? d.rounds : (f.chat_rounds || 3)) === n ? "selected" : ""}>${n}</option>`).join("")}</select> rounds</label>
       <label class="row">then <select id="discSum" ${running ? "disabled" : ""}>${p.agents.map(a => `<option value="${a}" ${a === sumNow ? "selected" : ""}>${esc(label(a))}</option>`).join("")}</select> sums it up</label>
       ${running ? `<button class="btn danger" id="discStop">Stop discussion</button>` : `<button class="btn" id="discBtn">Start discussion</button>`}
       ${d && d.status === "done" && d.file ? `<button class="btn small" id="discOpen">Open the summary</button>` : ""}</div>
@@ -499,7 +499,9 @@ function renderDisc() {
       if (findings.length) { const res = await privacyDialog(topic, findings, []); if (!res) return; decisions = res.decisions; }
     }
     firstRunNotifyAsk();
-    G.ps.discussion = await api(`/api/project/${G.pid}/discuss`, {topic, decisions, rounds: +$("#discRounds").value, summarizer: $("#discSum").value});
+    const rounds = +$("#discRounds").value, summarizer = $("#discSum").value;
+    G.ps.discussion = await api(`/api/project/${G.pid}/discuss`, {topic, decisions, rounds, summarizer});
+    p.flow = Object.assign({}, p.flow, {chat_rounds: rounds, summarizer});
     if (topic) { G.chatText = ""; $("#askAll").value = ""; }
     renderDisc();
   }));
@@ -520,8 +522,8 @@ function renderContext() {
     G.ps.project = r.project; renderContext(); renderRequest(); }));
 }
 async function pickPastProjects() {
-  const p = proj(); const {recaps} = await api("/api/recaps");
-  const others = recaps.filter(r => r.file !== p.recap_file);
+  const p = proj(); const {recaps, own} = await api(`/api/recaps?pid=${encodeURIComponent(G.pid)}`);
+  const others = recaps.filter(r => r.file !== own);
   const chosen = new Set(p.past || []);
   const dlg = $("#dlg");
   dlg.innerHTML = `<div class="dh"><h2 id="dlg-title" style="margin:0">Bring in past projects</h2>
@@ -1184,7 +1186,7 @@ function viewFiles() {
     if (["html", "htm"].includes(ext)) $("#fBody").innerHTML = `<iframe sandbox="allow-scripts allow-forms allow-modals" title="Preview of ${esc(f.path)}" src="${raw}"></iframe>`;
     else if (["png", "jpg", "jpeg", "gif", "svg", "webp"].includes(ext)) $("#fBody").innerHTML = `<img src="${raw}" alt="Preview of ${esc(f.path)}" style="max-width:100%">`;
     else if (["docx", "xlsx", "pptx", "pdf", "zip"].includes(ext)) $("#fBody").innerHTML = `<p class="muted">Press Open to see this file in its normal program.</p>`;
-    else guard(async () => { const d = await api(`/api/project/${G.pid}/file?path=${encodeURIComponent(f.path)}`); $("#fBody").innerHTML = `<pre>${esc(d.text)}</pre>`; });
+    else guard(async () => { const d = await api(`/api/project/${G.pid}/file?path=${encodeURIComponent(f.path)}`); const fb = $("#fBody"); if (fb) fb.innerHTML = `<pre>${esc(d.text)}</pre>`; });
   }
 }
 
@@ -1269,7 +1271,7 @@ function selftestTable(res) {
 }
 async function runSelftest(ping) {
   $("#sTestOut").innerHTML = `<p class="muted">Checking...</p>`;
-  await guard(async () => { G.selftest = await api("/api/selftest", {ping}); $("#sTestOut").innerHTML = selftestTable(G.selftest); });
+  await guard(async () => { G.selftest = await api("/api/selftest", {ping}); if ($("#sTestOut")) $("#sTestOut").innerHTML = selftestTable(G.selftest); });
 }
 
 boot().catch(e => { document.body.innerHTML = `<p style="padding:24px">AI Workspace could not start: ${esc(e.message)}</p>`; });

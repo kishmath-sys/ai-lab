@@ -1,4 +1,4 @@
-AI WORKSPACE 1.3
+AI WORKSPACE 1.4
 ================
 
 What it is
@@ -32,6 +32,35 @@ Press it, and AI Workspace closes and reopens on the new version. Your projects 
 settings are kept. (Settings > Version and updates can also install from any zip.)
 There is no .exe because Smart App Control blocks unsigned programs. Python is signed,
 so this way works with Smart App Control on.
+
+New in 1.4
+----------
+Safer and more honest
+  - Plan only never saves files, and Ask me first asks before saving files an
+    AI pastes into its reply.
+  - If a checker doesn't say approve or send back, it's asked once more, then
+    you decide. A reviewer that fails is never counted as approving.
+  - "Checks passed" only when every check the project needs ran. Otherwise it
+    says "Not fully checked" and what didn't run. Passing the checks doesn't
+    prove the work is right, so look it over.
+  - Flow builder > What the AIs may do: change the permission, and turn on
+    "Ask before an AI runs a command". Commands aren't fenced into the folder.
+  - The privacy check now reads PDFs. Batch items with private details can't
+    reach the linked originals.
+Open chat discussion
+  - Pick 1 to 5 rounds and who sums it up (Claude Code by default), then press
+    Start discussion. They discuss the question in the box, or their latest
+    answers. The summary is saved as discussion-summary-<date>.md.
+Project recaps
+  - After each run, batch or discussion, a one-page recap is updated in
+    <your projects folder>\Recaps. Press Past projects to bring recaps of other
+    projects into this one. Turn recaps off with the Project recap add-on.
+Other
+  - Remove project (top right of a project): off the list, its undo points and
+    run records deleted, and optionally its folder sent to the Recycle Bin.
+  - Clear in a panel also starts that AI fresh.
+  - The left menu stays in view when you scroll.
+  - Flow builder can change a project's add-ons.
 
 New in 1.3
 ----------

@@ -236,7 +236,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, usage.snapshot())
             if path == "/api/recaps":
                 from . import recaps
-                return self._send(200, {"recaps": recaps.list_all(), "folder": str(recaps.folder())})
+                pid = self._q().get("pid", "")
+                own = (P.load(pid) or {}).get("recap_file") if pid else None
+                return self._send(200, {"recaps": recaps.list_all(), "own": own, "folder": str(recaps.folder())})
             if path == "/api/update/check":
                 return self._send(200, {"version": VERSION, "update": updater.find_update()})
             return self._send(404, {"error": "Not found."})
