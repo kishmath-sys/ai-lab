@@ -175,6 +175,8 @@ class ProjectState:
         self.pending = {}
         self.queued = {}
         self.chat_busy = set()
+        self.discussion = None
+        self.disc_stop = False
         self._lock = threading.RLock()
         self._save = Throttle(2.0)
         self.transcripts = read_json(P.project_data_dir(pid) / "panels.json", {}) or {}
@@ -319,31 +321,7 @@ class ProjectState:
                 return
             self.chat_busy.add(agent_key)
         try:
-            p = self.project
-            agent = self.agent(agent_key)
-            others = [S.load()["agents"][a]["label"] for a in p["agents"] if a != agent_key]
-            prompt = (f"You are {agent.label}, chatting with the person in AI Workspace's open chat. "
-                      f"The project folder is {p['root']}; work only inside it. Other AIs that may answer the same "
-                      f"question: {', '.join(others) or 'none'}. Answer directly and briefly unless asked for more.\n\n"
-                      + "".join(c + "\n\n" for c in context_parts(p))
-                      + f"The person says:\n{text}")
-            panel = p.get("panels", {}).get(agent_key, {})
-            before = fingerprint(p["root"])
-            if p.get("addons", {}).get("undo"):
-                P.snapshot(p, f"Before chat turn: {agent.label}", agent_key)
-            self.hub.emit(self.pid, agent_key, "turn_start", label="Chat")
-            BUS.publish("agent_state", pid=self.pid, agent=agent_key, state="working")
-            res = agent.run_turn(prompt, lighter=bool(panel.get("lighter")), thinking=panel.get("thinking") or
-                                 S.load().get("thinking", "medium"))
-            written = self.save_file_blocks(agent_key, res.text) if res.ok else []
-            changed, _ = diff_fingerprints(before, fingerprint(p["root"]))
-            if changed or written:
-                P.note_changes(self.pid, sorted(set(changed) | set(written)), agent_key, "Chat")
-                BUS.publish("files", pid=self.pid)
-            self.hub.emit(self.pid, agent_key, "turn_end")
-            if not res.ok:
-                self.hub.emit(self.pid, agent_key, "error", text=res.error)
-            BUS.publish("usage", usage=usage.snapshot())
+            self._chat_core(agent_key, f"The person says:\n{text}", "Chat")
         finally:
             with self._lock:
                 self.chat_busy.discard(agent_key)
@@ -351,6 +329,147 @@ class ProjectState:
             more = self.take_messages(agent_key)
             if more and not (self.run and self.run.status in ACTIVE):
                 threading.Thread(target=self._chat_turn, args=(agent_key, "\n\n".join(more)), daemon=True).start()
+
+    def _chat_core(self, agent_key, body, label, save_blocks=True):
+        """One open chat turn for one AI. Returns its result."""
+        p = self.project
+        agent = self.agent(agent_key)
+        others = [S.load()["agents"][a]["label"] for a in p["agents"] if a != agent_key]
+        prompt = (f"You are {agent.label}, chatting with the person in AI Workspace's open chat. "
+                  f"The project folder is {p['root']}; work only inside it. Other AIs that may answer the same "
+                  f"question: {', '.join(others) or 'none'}. Answer directly and briefly unless asked for more.\n\n"
+                  + "".join(c + "\n\n" for c in context_parts(p)) + body)
+        panel = p.get("panels", {}).get(agent_key, {})
+        before = fingerprint(p["root"])
+        if p.get("addons", {}).get("undo"):
+            P.snapshot(p, f"Before {label.lower()}: {agent.label}", agent_key)
+        self.hub.emit(self.pid, agent_key, "turn_start", label=label)
+        BUS.publish("agent_state", pid=self.pid, agent=agent_key, state="working")
+        res = agent.run_turn(prompt, lighter=bool(panel.get("lighter")), thinking=panel.get("thinking") or
+                             S.load().get("thinking", "medium"))
+        written = self.save_file_blocks(agent_key, res.text) if (res.ok and save_blocks) else []
+        changed, _ = diff_fingerprints(before, fingerprint(p["root"]))
+        if changed or written:
+            P.note_changes(self.pid, sorted(set(changed) | set(written)), agent_key, label)
+            BUS.publish("files", pid=self.pid)
+        self.hub.emit(self.pid, agent_key, "turn_end")
+        if not res.ok:
+            self.hub.emit(self.pid, agent_key, "error", text=res.error)
+        BUS.publish("usage", usage=usage.snapshot())
+        return res
+
+    # ---------------------------------------------------------------- open chat discussion
+    def start_discussion(self, topic, rounds, summarizer):
+        """The AIs discuss for a number of rounds, then one of them writes a summary that's saved as a file."""
+        agents = list(self.project["agents"])
+        with self._lock:
+            if self.discussion and self.discussion.get("status") == "running":
+                raise RuntimeError("A discussion is already going.")
+            if self.run and self.run.status in ACTIVE:
+                raise RuntimeError("Wait for the run to finish first.")
+            if len(agents) < 2:
+                raise RuntimeError("A discussion needs at least two AIs in this project.")
+            last = {}
+            for a in agents:
+                m = [x for x in self.transcripts.get(a) or [] if x.get("role") == "agent" and x.get("text")]
+                if m:
+                    last[a] = m[-1]["text"]
+            if not topic and len(last) < 2:
+                raise RuntimeError("Type a question first, or ask the AIs something so there are answers to discuss.")
+            self.discussion = {"id": uuid.uuid4().hex[:8], "status": "running", "round": 0,
+                               "rounds": max(1, min(5, int(rounds or 3))), "speaker": None,
+                               "summarizer": summarizer if summarizer in agents else agents[0],
+                               "topic": topic, "file": None, "started": now_iso(), "error": None}
+            self.disc_stop = False
+        threading.Thread(target=self._discuss_main, args=(last,), daemon=True).start()
+        return self.discussion
+
+    def _disc_publish(self):
+        BUS.publish("discussion", pid=self.pid, discussion=dict(self.discussion))
+
+    def _disc_turn(self, agent_key, body, label, save_blocks=False):
+        while True:  # wait if the person is chatting with this AI right now
+            if self.disc_stop:
+                raise Stop()
+            with self._lock:
+                if agent_key not in self.chat_busy:
+                    self.chat_busy.add(agent_key)
+                    break
+            time.sleep(0.2)
+        try:
+            return self._chat_core(agent_key, body, label, save_blocks=save_blocks)
+        finally:
+            with self._lock:
+                self.chat_busy.discard(agent_key)
+            BUS.publish("agent_state", pid=self.pid, agent=agent_key, state="idle")
+
+    def _discuss_main(self, last):
+        d = self.discussion
+        cfg = S.load()
+        agents = list(self.project["agents"])
+        lab = lambda a: cfg["agents"].get(a, {}).get("label", a)  # noqa: E731
+        n = d["rounds"]
+        said = []
+        try:
+            for r in range(1, n + 1):
+                for a in agents:
+                    if self.disc_stop:
+                        raise Stop()
+                    d.update(round=r, speaker=a)
+                    self._disc_publish()
+                    if r == 1 and d["topic"]:
+                        body = (f"This is round 1 of {n} of a discussion between the AIs here "
+                                f"({', '.join(lab(b) for b in agents)}). The question:\n{d['topic']}\n\n"
+                                "Give your answer. Keep it under 250 words, and don't make or change files.")
+                    else:
+                        others = "\n\n".join(f"{lab(b)} said:\n{short(last[b], 4000)}" for b in agents
+                                              if b != a and b in last)
+                        body = (f"This is round {r} of {n} of a discussion between the AIs here. Here is what the "
+                                f"others said most recently:\n\n{others}\n\nWhere do you agree or disagree, and "
+                                "what would you add? Keep it under 200 words, and don't make or change files.")
+                    res = self._disc_turn(a, body, f"Discussion round {r} of {n}")
+                    if res and res.ok and (res.text or "").strip():
+                        last[a] = res.text
+                        said.append((r, a, res.text))
+            if self.disc_stop:
+                raise Stop()
+            s = d["summarizer"]
+            d.update(round=n, speaker=s, phase="summary")
+            self._disc_publish()
+            talk = "\n\n".join(f"Round {r}, {lab(a)}:\n{t}" for r, a, t in said) or "(no answers)"
+            body = ("The discussion is over, and you are writing its summary for the person. "
+                    + (f"The question was:\n{d['topic']}\n\n" if d["topic"] else "")
+                    + f"Here is the whole discussion:\n\n{short(talk, 30000)}\n\n"
+                    "Write the summary: where the AIs agreed, where they disagreed and why, the recommendation, and "
+                    "open questions. Keep it under 500 words. Reply with only the summary, in Markdown.")
+            res = self._disc_turn(s, body, "Summary")
+            if res and res.ok and (res.text or "").strip():
+                fname = f"discussion-summary-{time.strftime('%Y-%m-%d-%H%M%S')}.md"
+                title = f"# Discussion summary\n\nWritten by {lab(s)} after {n} round{'s' if n != 1 else ''}.\n\n"
+                write_retry(Path(self.project["root"]) / fname, title + res.text.strip() + "\n")
+                P.note_changes(self.pid, [fname], s, "Discussion summary")
+                BUS.publish("files", pid=self.pid)
+                d["file"] = fname
+                d["summary"] = res.text.strip()
+            else:
+                d["error"] = f"{lab(s)} couldn't write the summary."
+            d["status"] = "done"
+        except Stop:
+            d["status"] = "stopped"
+        except Exception as exc:  # keep the window informed
+            d["status"] = "failed"
+            d["error"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            d["speaker"] = None
+            d["finished"] = now_iso()
+            self.save_transcripts()
+            self._disc_publish()
+
+    def stop_discussion(self):
+        self.disc_stop = True
+        d = self.discussion
+        if d and d.get("status") == "running" and d.get("speaker"):
+            self.stop_agent(d["speaker"])
 
     def stop_agent(self, agent_key):
         a = self.agents.get(agent_key)
@@ -362,7 +481,8 @@ class ProjectState:
                 "run": self.run.public() if self.run else last_run_summary(self.pid),
                 "batch": self.batch.public() if self.batch else last_batch(self.pid),
                 "busy": [k for k, a in self.agents.items() if a.busy] + list(self.chat_busy),
-                "queued": {k: len(v) for k, v in self.queued.items()}}
+                "queued": {k: len(v) for k, v in self.queued.items()},
+                "discussion": dict(self.discussion) if self.discussion else None}
 
 
 def runs_dir(pid):

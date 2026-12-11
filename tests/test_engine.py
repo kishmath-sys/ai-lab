@@ -481,3 +481,24 @@ def test_remove_project_and_clear(env):
     q = make(env, "blank", name="Risky", folder=str(env["tmp"]))
     assert "kept" in P.remove_project(q["id"], recycle=True)
     assert env["tmp"].exists()
+
+
+def test_open_chat_discussion_with_summary(env):
+    p = make(env, "open_chat", name="Chat talk")
+    h = env["E"].hub()
+    ps = h.state(p["id"])
+    ps.reload()
+    with pytest.raises(RuntimeError):
+        ps.start_discussion("", 2, "claude")  # nothing to discuss yet
+    ps.start_discussion("What is the best way to introduce fractions?", 2, "claude")
+    end = time.time() + 60
+    while time.time() < end and ps.discussion["status"] == "running":
+        time.sleep(0.1)
+    d = ps.discussion
+    assert d["status"] == "done", d
+    assert d["file"] and d["file"].startswith("discussion-summary-")
+    text = (Path(p["root"]) / d["file"]).read_text()
+    assert "Written by Claude Code after 2 rounds" in text
+    labels = [m.get("text") for a in ps.project["agents"] for m in ps.transcripts.get(a, []) if m.get("role") == "turn"]
+    assert sum(1 for x in labels if x == "Discussion round 2 of 2") == len(ps.project["agents"]), labels
+    assert "Summary" in labels

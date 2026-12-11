@@ -460,6 +460,19 @@ class Handler(BaseHTTPRequestHandler):
         if rest == "batch_preview":
             from .engine import batch_items
             return self._send(200, {"items": batch_items(p, body.get("source"))})
+        if rest == "discuss":
+            topic = self._sanitize(p, body.get("topic", "") or "", body.get("decisions")).strip()
+            flow = dict(p.get("flow") or {}, chat_rounds=int(body.get("rounds") or 3),
+                        summarizer=body.get("summarizer") or "")
+            P.save(dict(p, flow=flow))
+            ps.reload()
+            try:
+                return self._send(200, ps.start_discussion(topic, body.get("rounds"), body.get("summarizer")))
+            except RuntimeError as exc:
+                return self._send(409, {"error": str(exc)})
+        if rest == "discuss_stop":
+            ps.stop_discussion()
+            return self._send(200, {"ok": True})
         if rest == "message":
             text = self._sanitize(p, body.get("text", ""), body.get("decisions"))
             if body.get("attachments"):
@@ -490,6 +503,7 @@ class Handler(BaseHTTPRequestHandler):
                 run.paused = False
                 run.save()
             elif action == "stop_all":
+                ps.stop_discussion()
                 if run:
                     run.stop()
                 for k in list(ps.agents):

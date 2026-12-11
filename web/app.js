@@ -129,6 +129,10 @@ function notifyFor(ev) {
     const key = "batch" + ev.batch.id, prev = lastStatus[key], st = ev.batch.status; lastStatus[key] = st;
     if (prev && prev !== st && nt.finished !== false && ["done", "failed"].includes(st))
       notify(`${pname(ev.pid)}: batch ${st === "done" ? "finished" : "stopped with a problem"}`, `${ev.batch.done} of ${ev.batch.total} items done.`, ev.pid);
+  } else if (ev.type === "discussion" && ev.discussion) {
+    const key = "disc" + ev.discussion.id, prev = lastStatus[key], st = ev.discussion.status; lastStatus[key] = st;
+    if (prev === "running" && st !== "running" && nt.finished !== false)
+      notify(`${pname(ev.pid)}: discussion ${st === "done" ? "finished" : "stopped"}`, discText(ev.discussion), ev.pid);
   } else if (ev.type === "pending" && ev.item && nt.needs_you !== false) {
     notify(`${label(ev.item.agent)} needs you`, `${pname(ev.pid)}: ${ev.item.title}`, ev.pid);
   }
@@ -185,6 +189,12 @@ function onEvent(ev) {
       break;
     case "settings":
       G.st.settings = ev.settings; break;
+    case "discussion":
+      if (!mine) return;
+      G.ps.discussion = ev.discussion;
+      if (G.view === "workspace") renderDisc();
+      if (ev.discussion.status !== "running") announce(discText(ev.discussion));
+      break;
     case "batch":
       if (!mine) return;
       G.ps.batch = ev.batch;
@@ -460,6 +470,40 @@ function removeProjectDialog() {
   });
   dlg.showModal(); $("#rmCancel").focus();
 }
+// ------------------------------------------------------------------ open chat discussion
+function discText(d) {
+  if (!d) return "The AIs take turns: each reads the others' latest answers and replies. Then one writes a summary, saved as a file in the project folder.";
+  if (d.status === "running") return d.phase === "summary" ? `${label(d.speaker)} is writing the summary.` : `Round ${d.round} of ${d.rounds}: ${label(d.speaker)} is answering.`;
+  if (d.status === "done") return d.file ? `Discussion finished. ${label(d.summarizer)}'s summary is saved as ${d.file}.` : `Discussion finished. ${d.error || ""}`;
+  if (d.status === "stopped") return "Discussion stopped.";
+  return `The discussion stopped with a problem: ${d.error || "unknown"}`;
+}
+function renderDisc() {
+  const box = $("#discBox"); if (!box) return;
+  const p = proj(); const d = G.ps.discussion; const running = d && d.status === "running";
+  const f = p.flow || {};
+  const sumNow = p.agents.includes(f.summarizer) ? f.summarizer : (p.agents.includes("claude") ? "claude" : p.agents[0]);
+  box.innerHTML = `<div class="row" role="group" aria-label="Discussion">
+      <label class="row">Discuss for <select id="discRounds" ${running ? "disabled" : ""}>${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${(f.chat_rounds || 3) === n ? "selected" : ""}>${n}</option>`).join("")}</select> rounds</label>
+      <label class="row">then <select id="discSum" ${running ? "disabled" : ""}>${p.agents.map(a => `<option value="${a}" ${a === sumNow ? "selected" : ""}>${esc(label(a))}</option>`).join("")}</select> sums it up</label>
+      ${running ? `<button class="btn danger" id="discStop">Stop discussion</button>` : `<button class="btn" id="discBtn">Start discussion</button>`}
+      ${d && d.status === "done" && d.file ? `<button class="btn small" id="discOpen">Open the summary</button>` : ""}</div>
+    <p class="muted small" style="margin:0">${esc(discText(d))}${running ? "" : " If the box above has a question, they discuss that. If it's empty, they discuss their latest answers."}</p>`;
+  $("#discStop")?.addEventListener("click", () => guard(() => api(`/api/project/${G.pid}/discuss_stop`, {})));
+  $("#discOpen")?.addEventListener("click", () => { G.fileSel = d.file; go("files"); });
+  $("#discBtn")?.addEventListener("click", () => guard(async () => {
+    if (p.agents.length < 2) { toast("A discussion needs at least two AIs in this project. Add one under Usage and backups."); return; }
+    const topic = ($("#askAll")?.value || "").trim(); let decisions = {};
+    if (topic && p.addons.privacy) {
+      const {findings} = await api("/api/privacy/scan", {text: topic});
+      if (findings.length) { const res = await privacyDialog(topic, findings, []); if (!res) return; decisions = res.decisions; }
+    }
+    firstRunNotifyAsk();
+    G.ps.discussion = await api(`/api/project/${G.pid}/discuss`, {topic, decisions, rounds: +$("#discRounds").value, summarizer: $("#discSum").value});
+    if (topic) { G.chatText = ""; $("#askAll").value = ""; }
+    renderDisc();
+  }));
+}
 function renderContext() {
   const p = proj(); const row = $("#ctxRow"); if (!row) return;
   const linked = p.linked || [];
@@ -508,23 +552,16 @@ function renderRequest() {
       <div class="row"><label class="sr" for="askAll">Message to every AI</label>
       <input id="askAll" type="text" style="flex:1;min-height:44px" placeholder="Ask every AI the same thing" value="${esc(G.chatText)}">
       <button class="btn primary" id="askAllBtn">Send to all</button>
-      <button class="btn" id="discussBtn" title="Each AI reads the others' latest answers and responds">Have them respond to each other</button></div>
+</div>
       <p class="muted small" style="margin:6px 0 0">Or type into one AI's panel to talk to it alone.</p>
+      <div id="discBox" class="col" style="gap:6px;margin-top:10px"></div>
       <ul class="plain col" id="atts" style="margin-top:8px;gap:6px"></ul>
       <div class="row" style="margin-top:8px"><label class="btn small" for="fileIn">Attach files</label><input id="fileIn" type="file" multiple class="sr">
         <span class="muted small">${DROP_HINT} Files go with your next message.</span></div>`;
     $("#fileIn").onchange = e => guard(() => addFiles([...e.target.files]));
     renderAttachments();
     $("#askAll").oninput = e => G.chatText = e.target.value;
-    $("#discussBtn").onclick = () => guard(async () => {
-      const last = {};
-      for (const a of p.agents) { const m = (G.ps.transcripts[a] || []).filter(x => x.role === "agent").pop(); if (m) last[a] = m.text; }
-      if (Object.keys(last).length < 2) { toast("At least two AIs need an answer first."); return; }
-      for (const a of p.agents) {
-        const others = Object.entries(last).filter(([k]) => k !== a).map(([k, t]) => `${label(k)} said:\n${t}`).join("\n\n");
-        await api(`/api/project/${G.pid}/message`, {agent: a, text: `Here is what the other AIs answered.\n\n${others}\n\nWhere do you agree or disagree, and what would you add? Keep it short.`});
-      }
-    });
+    renderDisc();
     const send = () => sendMessage("all", $("#askAll").value).then(ok => { if (ok) { G.chatText = ""; $("#askAll").value = ""; } });
     $("#askAllBtn").onclick = send;
     $("#askAll").onkeydown = e => { if (e.key === "Enter") send(); };
