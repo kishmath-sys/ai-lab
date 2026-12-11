@@ -142,6 +142,13 @@ def extract_text(path):
                         xml = re.sub(r"</(si|row|c)>", "\n", xml)
                         parts.append(re.sub(r"<[^>]+>", " ", xml))
             return "\n".join(parts)
+        if ext == ".pdf":
+            try:
+                from pypdf import PdfReader  # added by the installer; without it PDFs can't be checked
+            except ImportError:
+                return None
+            reader = PdfReader(str(path))
+            return "\n".join((page.extract_text() or "") for page in reader.pages[:300])
         if ext == ".pptx":
             parts = []
             with zipfile.ZipFile(path) as z:
@@ -151,6 +158,8 @@ def extract_text(path):
                         parts.append(re.sub(r"<[^>]+>", " ", re.sub(r"</a:p>", "\n", xml)))
             return "\n".join(parts)
     except (OSError, zipfile.BadZipFile, KeyError):
+        return None
+    except Exception:  # a damaged or locked PDF
         return None
     return None
 

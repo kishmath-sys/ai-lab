@@ -406,7 +406,8 @@ class Handler(BaseHTTPRequestHandler):
         p = ps.project
         if rest == "update":
             allowed = {k: body[k] for k in ("name", "flow", "addons", "permission", "agents", "panels", "checks",
-                                            "hint", "commands", "always_replace_names", "root", "notes", "layout", "canvas")
+                                            "hint", "commands", "always_replace_names", "root", "notes", "layout", "canvas",
+                                            "ask_commands")
                        if k in body}
             if "notes" in allowed:
                 allowed["notes"] = self._sanitize(ps.project, allowed["notes"] or "", body.get("decisions"))

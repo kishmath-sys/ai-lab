@@ -11,7 +11,8 @@ const THINK = ["low", "medium", "high"];
 const STATUS = {running: ["Working", "work"], paused: ["Paused", "warn"], needs_you: ["Needs you", "warn"],
   finishing: ["Checking", "work"], done: ["Done", "ok"], stopped: ["Stopped", "bad"], failed: ["Failed", "bad"],
   interrupted: ["Interrupted", "warn"]};
-const VERDICT = {verified: ["Verified", "ok"], refuted: ["Refuted", "bad"], unverified: ["Unverified", ""]};
+const VERDICT = {verified: ["Checks passed", "ok"], refuted: ["A check failed", "bad"], unverified: ["Not fully checked", "warn"]};
+const HIDDEN_ROLES = ["draft", "merge", "discuss", "sign_off", "team_plan", "team_task", "team_combine", "verdict"];
 
 // ------------------------------------------------------------------ helpers
 const $ = (s, r = document) => r.querySelector(s);
@@ -306,7 +307,7 @@ function viewWorkspace() {
     ${practice}
     <div class="row"><h2 style="margin:0;font-size:18px">${esc(p.name)}</h2>
       <span class="pill">${esc(G.st.templates[p.template]?.label || "")}</span>
-      <span class="pill">${{auto: "AIs work on their own", ask: "Ask me first", plan: "Plan only"}[p.permission]}</span>
+      <span class="pill">${{auto: "AIs work on their own", ask: "Ask me first", plan: "Plan only"}[p.permission]}${p.ask_commands && p.permission === "auto" ? ", asks before commands" : ""}</span>
       <div class="grow"></div>
       <button class="btn small" id="openFolder">Open project folder</button></div>
     <div class="row small" id="ctxRow"></div>
@@ -700,7 +701,7 @@ function renderRunArea() {
     const resumable = ["stopped", "interrupted", "failed"].includes(r.status);
     html += `<div class="banner ${r.status === "done" ? (r.verdict === "refuted" ? "bad" : "ok") : (cls === "warn" || cls === "bad" ? "warn" : "")}">
       <span class="pill ${cls}">${st}</span><span>${cur || (r.status === "done" ? " Finished." : "")}</span>
-      ${v ? `<span class="pill ${v[1]}">${v[0]}</span><span class="muted small">by the app's own checks</span>` : ""}
+      ${v ? `<span class="pill ${v[1]}">${v[0]}</span><span class="muted small">by the app's own checks${r.checks && r.checks.reason ? ". " + esc(r.checks.reason) : ""}</span>` : ""}
       <div class="grow"></div>
       ${r.status === "done" ? `<button class="btn small" data-go="files">See files and proof</button>` : ""}
       ${resumable ? `<button class="btn small primary" id="resumeRun">Resume from last finished step</button>` : ""}
@@ -710,7 +711,8 @@ function renderRunArea() {
     if (notes.length && active()) html += `<ul class="plain col small muted" style="gap:2px">${notes.map(n => `<li>${esc(n.text)}</li>`).join("")}</ul>`;
     if (r.team && r.team.length) html += taskBoard(r);
     if (r.status === "done" && r.checks) html += `<div class="card"><h3>What the app checked</h3><ul class="plain col" style="gap:4px">${r.checks.results.map(c =>
-      `<li><span class="pill ${c.status === "pass" ? "ok" : c.status === "fail" ? "bad" : ""}">${c.status}</span> ${esc(c.check)} <span class="muted small">${esc(c.detail)}</span></li>`).join("")}</ul></div>`;
+      `<li><span class="pill ${c.status === "pass" ? "ok" : c.status === "fail" ? "bad" : "warn"}">${{pass: "passed", fail: "failed", skip: "didn't run"}[c.status] || c.status}</span> ${esc(c.check)} <span class="muted small">${esc(c.detail)}</span></li>`).join("")}</ul>
+      <p class="muted small" style="margin:6px 0 0">These checks catch common problems. Passing them doesn't prove the work is right, so look it over before you use it.</p></div>`;
   }
   for (const n of needs) html += pendingCard(n);
   if (p.flow.mode !== "chat") html += flowStrip(p, r);
@@ -953,7 +955,7 @@ function viewFlow() {
       ${f.mode === "relay" ? f.steps.map((s, i) => `<section class="card row" aria-label="Step ${i + 1}">
           <span class="pill" style="font-size:14px">${i + 1}</span>
           <label class="col small muted" style="gap:4px">Who${sel(A, s.agent, `data-i="${i}" data-k="agent"`)}</label>
-          <label class="col small muted" style="gap:4px">Does${sel(Object.entries(roles).filter(([k]) => !["draft", "merge", "discuss", "sign_off"].includes(k)), s.role, `data-i="${i}" data-k="role"`)}</label>
+          <label class="col small muted" style="gap:4px">Does${sel(Object.entries(roles).filter(([k]) => !HIDDEN_ROLES.includes(k)), s.role, `data-i="${i}" data-k="role"`)}</label>
           <label class="row" style="gap:6px;margin-top:14px"><input type="checkbox" data-i="${i}" data-k="lighter" ${s.lighter ? "checked" : ""}> Lighter model</label>
           <span class="muted small" style="flex:1 1 180px;margin-top:14px">${G.st.check_roles.includes(s.role) ? "Checks the step before it: approves or sends it back." : ""}</span>
           <button class="btn small" data-up="${i}" aria-label="Move step ${i + 1} up" ${i ? "" : "disabled"}>Up</button>
@@ -966,6 +968,10 @@ function viewFlow() {
           <p class="muted small" style="margin:0">The leader splits the job into 2 to 8 tasks and gives each one to the best AI for it. Each task gets its own folder under team/, so the AIs never write over each other. The leader then checks the parts, sends any back to be redone, and combines them.</p></section>` : ""}
     </div>
     <aside class="col" style="flex:1 1 320px">
+      <section class="card col" aria-labelledby="safeHead"><h2 id="safeHead">What the AIs may do</h2>
+        <label class="row">Permission ${sel([["auto", "On their own"], ["ask", "Ask me first"], ["plan", "Plan only"]], G.perm || p.permission, 'id="fbPerm"')}</label>
+        <label class="row" style="gap:8px"><input type="checkbox" id="fbCmds" ${(G.askCmds ?? p.ask_commands) ? "checked" : ""}> Ask before an AI runs a command</label>
+        <p class="muted small" style="margin:0">On their own: the AIs change files in the project folder without asking, and can run commands. Codex, Antigravity and Copilot are blocked from writing outside the project folder; Claude Code is limited to the project and linked folders. Commands an AI runs are not fenced in, so turn on Ask before commands if that matters. Ask me first: you approve changes and commands. Plan only: read and plan, nothing is saved.</p></section>
       <section class="card col"><h2>When does the run stop?</h2>
         <p class="muted" style="margin:0">When the checker approves. Or after this many tries, then it pauses for you:</p>
         <label class="row">Tries ${sel([[1, "1"], [2, "2"], [3, "3"], [4, "4"], [5, "5"]], +f.max_tries, 'id="fbTries"')}</label>
@@ -992,7 +998,10 @@ function viewFlow() {
     G.flow = pf; rerender(); toast(`Loaded preset: ${b.dataset.preset}. Press "Use this flow" to keep it.`); });
   $("#fbSave").onclick = () => guard(async () => {
     if (f.mode === "relay" && f.steps[0] && G.st.check_roles.includes(f.steps[0].role)) { toast("The first step can't be a check. There's nothing to check yet."); return; }
-    G.ps.project = await api(`/api/project/${G.pid}/update`, {flow: f}); G.flow = null; toast("Flow saved."); go("workspace"); });
+    G.ps.project = await api(`/api/project/${G.pid}/update`, {flow: f, permission: $("#fbPerm").value, ask_commands: $("#fbCmds").checked});
+    G.flow = null; G.perm = null; G.askCmds = null; toast("Flow and permissions saved."); go("workspace"); });
+  $("#fbPerm").onchange = e => { G.perm = e.target.value; };
+  $("#fbCmds").onchange = e => { G.askCmds = e.target.checked; };
   $("#fbPreset").onclick = () => guard(async () => {
     const name = prompt("Name for this preset"); if (!name) return;
     const presetsNow = Object.assign({}, G.st.settings.presets || {}, {[name]: f});

@@ -47,6 +47,8 @@ ROLE_TEXT = {
     "merge": "Your step: merge. Read every draft below (the files are in the drafts/ folder). Make one final result "
              "that keeps the best parts of each, and save it in the project folder. {hint}",
     "sign_off": "Your step: read the merged result and the files. Approve it, or send it back with specific fixes.",
+    "verdict": "Your step: you checked the work of step {target} but didn't end with a verdict. Give your main "
+               "points again briefly, then the verdict.",
     "team_plan": "Your step: lead the team. Split the request into 2 to 8 tasks that different AIs can do at the "
                  "same time without touching each other's files. Give each task to the AI best suited to it. The "
                  "team is: {team}. You may give tasks to yourself too. Don't do the tasks yet. Put each task on its "
@@ -106,6 +108,23 @@ def parse_choice(text):
     return {"question": parts[0], "options": parts[1:5]}
 
 
+def list_file_blocks(text):
+    """Names of the files an AI put in its reply as === FILE: name === blocks."""
+    return [m.group("name").strip().strip("`\"'") for m in FILE_RE.finditer(text or "")]
+
+
+def write_retry(target, body, tries=5):
+    """Windows can briefly lock a file another program is reading (an undo copy, a virus scan). Try again."""
+    for i in range(tries):
+        try:
+            target.write_text(body, encoding="utf-8")
+            return
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.2 * (i + 1))
+
+
 def apply_file_blocks(root, text):
     """Fallback for an AI that can't write files itself: === FILE: name === ... === END FILE ===."""
     written = []
@@ -119,17 +138,17 @@ def apply_file_blocks(root, text):
             body = body.split("\n", 1)[1] if "\n" in body else ""
             body = body.rsplit("```", 1)[0]
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(body, encoding="utf-8")
+        write_retry(target, body)
         written.append(name)
     return written
 
 
-def context_parts(p):
+def context_parts(p, linked_ok=True):
     """Project notes and linked folders, given to every AI at the start of its conversation."""
     out = []
     if (p.get("notes") or "").strip():
         out.append("Standing notes from the person for this project (always follow them):\n" + p["notes"].strip())
-    linked = [l["path"] for l in p.get("linked") or [] if l.get("path")]
+    linked = [l["path"] for l in p.get("linked") or [] if l.get("path")] if linked_ok else []
     if linked:
         out.append("Linked folders you may read but must never change, move or delete:\n"
                    + "\n".join(f"- {x}" for x in linked))
@@ -234,6 +253,26 @@ class ProjectState:
         BUS.publish("pending_done", pid=self.pid, id=pid_)
         return item["value"]
 
+    def save_file_blocks(self, agent_key, text):
+        """Files an AI pasted into its reply. Plan only never saves them, Ask me first asks you first."""
+        names = list_file_blocks(text)
+        if not names:
+            return []
+        perm = self.project.get("permission", "auto")
+        label = S.load()["agents"].get(agent_key, {}).get("label", agent_key)
+        shown = ", ".join(names[:8]) + (" and more" if len(names) > 8 else "")
+        if perm == "plan":
+            self.hub.emit(self.pid, agent_key, "system",
+                          text=f"Plan only: the files in this reply were not saved ({shown}).")
+            return []
+        if perm == "ask":
+            choice = self.ask(agent_key, "permission", f"{label} wants to save files",
+                              "Files in its reply: " + shown, ["Save them", "Don't save"])
+            if choice != "Save them":
+                self.hub.emit(self.pid, agent_key, "system", text=f"Not saved: {shown}.")
+                return []
+        return apply_file_blocks(self.project["root"], text)
+
     def answer(self, pending_id, value):
         with self._lock:
             item = self.pending.get(pending_id)
@@ -290,7 +329,7 @@ class ProjectState:
             BUS.publish("agent_state", pid=self.pid, agent=agent_key, state="working")
             res = agent.run_turn(prompt, lighter=bool(panel.get("lighter")), thinking=panel.get("thinking") or
                                  S.load().get("thinking", "medium"))
-            written = apply_file_blocks(p["root"], res.text) if res.ok else []
+            written = self.save_file_blocks(agent_key, res.text) if res.ok else []
             changed, _ = diff_fingerprints(before, fingerprint(p["root"]))
             if changed or written:
                 P.note_changes(self.pid, sorted(set(changed) | set(written)), agent_key, "Chat")
@@ -444,6 +483,8 @@ class Run:
     def _main(self):
         p = self.ps.project
         try:
+            for a in p["agents"]:  # a batch item with private details: the original stays out of reach
+                self.ps.agent(a).block_linked = bool(self.item and self.item.get("private"))
             if not self.resumed:
                 for a in p["agents"]:
                     ag = self.ps.agent(a)
@@ -520,10 +561,8 @@ class Run:
                 self.save()
                 continue
             if role in P.CHECK_ROLES and target is not None:
-                verdict = parse_verdict(res.text)
-                self.history[-1]["verdict"] = verdict or "none"
-                if verdict is None:
-                    self.note(f"Step {i + 1} gave no clear verdict, so the run treats it as approved.", "warn")
+                verdict, res = self._verdict(agent_key, res, i, target)
+                self.history[-1]["verdict"] = verdict
                 if verdict == "send_back":
                     self.tries[i] = self.tries.get(i, 0) + 1
                     if self.tries[i] >= max_tries:
@@ -576,9 +615,9 @@ class Run:
                 self.save()
             if not checker:
                 return
-            res, _ = self._turn(checker, "check", base_index + 1, target=base_index)
-            verdict = parse_verdict(res.text)
-            self.history[-1]["verdict"] = verdict or "none"
+            res, used = self._turn(checker, "check", base_index + 1, target=base_index)
+            verdict, res = self._verdict(used, res, base_index + 1, base_index)
+            self.history[-1]["verdict"] = verdict
             if verdict != "send_back":
                 return
             self.tries[base_index] = self.tries.get(base_index, 0) + 1
@@ -612,9 +651,30 @@ class Run:
                 self.save()
             others = [a for a in agents if a != merger]
             results = self._parallel([(a, "sign_off", 2) for a in others], target=1)
-            backs = [(a, r) for a, r in results if r and parse_verdict(r.text) == "send_back"]
+            labels = S.load()["agents"]
+            final, missing = [], []
+            for a, r in results:
+                while r is None:  # this reviewer failed or was skipped: never count that as approval
+                    choice = self.needs_you(f"{labels[a]['label']} couldn't review the merged result.",
+                                            ["Ask it again", "Go on without its sign-off", "Stop the run"], agent=a)
+                    if choice.startswith("Go on"):
+                        break
+                    try:
+                        r, _used = self._turn(a, "sign_off", 2, target=1)
+                    except Skip:
+                        r = None
+                if r is None:
+                    missing.append(a)
+                    continue
+                v, r = self._verdict(a, r, 2, 1)
+                final.append((a, v, r))
+            backs = [(a, r) for a, v, r in final if v == "send_back"]
             if not backs:
-                self.note("Every AI signed off on the merged result.")
+                if missing:
+                    self.note("Signed off: " + (", ".join(labels[a]["label"] for a, _v, _r in final) or "nobody")
+                              + ". Not reviewed: " + ", ".join(labels[a]["label"] for a in missing) + ".", "warn")
+                else:
+                    self.note("Every AI signed off on the merged result.")
                 return
             self.tries[1] = self.tries.get(1, 0) + 1
             if self.tries[1] >= max_tries:
@@ -723,6 +783,25 @@ class Run:
             th.join()
         self._check_stop()
 
+    def _verdict(self, checker, res, idx, target):
+        """approve or send_back. No verdict gets one more ask; still none, and the person decides."""
+        verdict = parse_verdict(res.text if res else "")
+        if verdict:
+            return verdict, res
+        name = S.load()["agents"].get(checker, {}).get("label", checker)
+        self.note(f"{name} gave no clear approve or send back, so it was asked once more.", "warn")
+        try:
+            res2, _used = self._turn(checker, "verdict", idx, target=target)
+            verdict = parse_verdict(res2.text)
+            if verdict:
+                return verdict, res2
+            res = res2
+        except Skip:
+            pass
+        choice = self.needs_you(f"{name} still didn't say whether it approves the work. What should the run do?",
+                                ["Treat it as approved", "Treat it as sent back", "Stop the run"], agent=checker)
+        return ("approve" if choice.endswith("approved") else "send_back"), res
+
     def _parallel(self, jobs, target=None):
         results = {}
 
@@ -780,7 +859,7 @@ class Run:
             self.usage[key] = self.usage.get(key, 0) + len(prompt) + len(res.text or "")
             self.ps.hub.emit(self.pid, key, "turn_end")
             BUS.publish("agent_state", pid=self.pid, agent=key, state="idle")
-            written = apply_file_blocks(p["root"], res.text) if res.text else []
+            written = self.ps.save_file_blocks(key, res.text) if res.text else []
             changed, removed = diff_fingerprints(before, fingerprint(p["root"]))
             changed = sorted(set(changed) | set(written))
             if changed:
@@ -881,7 +960,7 @@ class Run:
             f"Project folder (your working folder): {p['root']}\nWork only inside this folder. {perm}",
         ]
         if start == 0:
-            parts.extend(context_parts(p))
+            parts.extend(context_parts(p, linked_ok=not (self.item and self.item.get("private"))))
             parts.append(f"The request from the person:\n{self.request}")
             if self.item:
                 it = self.item
@@ -1047,7 +1126,8 @@ class Batch:
         dest = Path(p["root"]) / "inputs" / "batch" / (Path(item["path"]).stem + " (private details replaced).txt")
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(privacy.apply(text, scan["findings"], {}, True), encoding="utf-8")
-        item["privacy"] = scan["summary"] + ". The AIs got a copy with them replaced."
+        item["privacy"] = scan["summary"] + ". The AIs got a copy with them replaced and can't read the linked folders."
+        item["private"] = True
         return dest.relative_to(p["root"]).as_posix()
 
     def _main(self):
@@ -1067,8 +1147,8 @@ class Batch:
                     ref = self._prepare(item)
                     req = self.request.replace("{item}", item["name"]) if "{item}" in self.request \
                         else f"{self.request}\n\nThis run is for: {item['name']}"
-                    run = Run(ps, req, item={"name": item["name"], "ref": ref, "outdir": item["outdir"]},
-                              batch_id=self.id)
+                    run = Run(ps, req, item={"name": item["name"], "ref": ref, "outdir": item["outdir"],
+                                             "private": bool(item.get("private"))}, batch_id=self.id)
                     (Path(ps.project["root"]) / item["outdir"]).mkdir(parents=True, exist_ok=True)
                 ps.run = run
                 item["run_id"] = run.id

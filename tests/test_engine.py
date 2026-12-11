@@ -253,6 +253,9 @@ def test_batch_list_and_folder(env):
     assert [i["name"] for i in ps.batch.items] == ["2.3 Notes", "2.4 Notes"]
     replaced = root / "inputs" / "batch" / "2.4 Notes (private details replaced).txt"
     assert replaced.exists() and "Jordan" not in replaced.read_text()
+    # the item with private details ran with the linked folder out of reach; the other item didn't
+    assert [i.get("private", False) for i in ps.batch.items] == [False, True]
+    assert all(ps.agent(a).block_linked for a in ps.project["agents"])
 
 
 def test_notes_linked_and_usage(env):
@@ -349,3 +352,108 @@ def test_parse_tasks_and_redo():
                       "TASK: Quiz || Somebody || questions\nTASK: bad line", labels)
     assert [(x["title"], x["agent"]) for x in t] == [("Outline", "codex"), ("Page", "claude"), ("Quiz", None)]
     assert E.parse_redo("REDO: 2 || fix the colors\nREDO: task 3 || more examples") == {2: "fix the colors", 3: "more examples"}
+
+
+def _set(p, **changes):
+    from aiw import projects as P
+    return P.save(dict(P.load(p["id"]), **changes)) or P.load(p["id"])
+
+
+def test_file_blocks_follow_permission(env):
+    h = env["E"].hub()
+    for perm, answer, saved in (("plan", None, False), ("ask", "Don't save", False), ("ask", "Save them", True),
+                                ("auto", None, True)):
+        p = make(env, "blank", name=f"Blocks {perm} {answer}")
+        _set(p, permission=perm, agents=["codex"],
+             flow=dict(p["flow"], steps=[{"agent": "codex", "role": "build", "lighter": False}]))
+        ps = h.state(p["id"])
+        ps.reload()
+        h.start_run(p["id"], "Make a page [file-block]", [])
+        seen = []
+
+        def ans(item):
+            if item["kind"] == "permission" and "save files" in item["title"]:
+                seen.append(item["title"])
+                return answer
+            if item["kind"] == "plan":  # Claude's plan card in Ask me first
+                return item["options"][0]
+            return None
+
+        run = wait_run(ps, answer=ans)
+        assert (Path(p["root"]) / "pasted.html").exists() == saved, (perm, answer, run.status)
+        if perm == "ask":
+            assert seen, "Ask me first should ask before saving pasted files"
+        import tempfile as _t
+        for f in Path(_t.gettempdir()).glob("aiw-mock-*"):
+            f.unlink()
+
+
+def test_missing_verdict_is_asked_again(env):
+    p = make(env, "course_materials")
+    h = env["E"].hub()
+    h.start_run(p["id"], "Make a lesson [no-verdict]", [])
+    ps = h.state(p["id"])
+    run = wait_run(ps)
+    roles = [x["role"] for x in run.history]
+    assert roles == ["research", "build", "check", "verdict"], roles
+    assert run.history[-1]["verdict"] == "approve"
+    assert any("asked once more" in n["text"] for n in run.notes)
+
+
+def test_no_verdict_at_all_asks_you(env):
+    p = make(env, "course_materials")
+    h = env["E"].hub()
+    h.start_run(p["id"], "Make a lesson [no-verdict-twice]", [])
+    ps = h.state(p["id"])
+    asked = []
+
+    def ans(item):
+        if item["kind"] == "needs":
+            asked.append(item["detail"])
+            return "Treat it as sent back" if len(asked) == 1 else "Treat it as approved"
+        return None
+
+    run = wait_run(ps, answer=ans)
+    assert run.status == "done"
+    assert len(asked) == 2 and "didn't say whether it approves" in asked[0]
+    assert [x["role"] for x in run.history].count("build") == 2  # sent back once, as chosen
+
+
+def test_failed_reviewer_is_not_approval(env):
+    from aiw import projects as P
+    p = make(env, "blank", name="Merge test")
+    p = P.save(dict(P.load(p["id"]), flow=dict(p["flow"], mode="draft_merge", merger="claude"),
+                    agents=["codex", "claude", "antigravity"])) or P.load(p["id"])
+    h = env["E"].hub()
+    ps = h.state(p["id"])
+    ps.reload()
+    h.start_run(p["id"], "Write a welcome note [fail-review]", [])
+    asked = []
+
+    def ans(item):
+        if item["kind"] == "needs":
+            asked.append(item["detail"])
+            if "couldn't finish" in item["detail"]:
+                return "Skip this step"
+            if "couldn't review the merged result" in item["detail"]:
+                return "Go on without its sign-off"
+        return None
+
+    run = wait_run(ps, answer=ans)
+    assert run.status == "done", (run.status, run.error)
+    assert any("couldn't review the merged result" in a for a in asked), asked
+    texts = [n["text"] for n in run.notes]
+    assert not any("Every AI signed off" in t for t in texts), texts
+    assert any("Not reviewed: Antigravity" in t for t in texts), texts
+
+
+def test_checks_say_when_tests_were_skipped(env):
+    p = make(env, "blank", name="Needs tests")
+    _set(p, checks=["files_changed", "tests_auto"])
+    h = env["E"].hub()
+    h.state(p["id"]).reload()
+    h.start_run(p["id"], "Make a lesson page", [])  # the stand-ins make HTML, no code or tests
+    run = wait_run(h.state(p["id"]))
+    assert run.status == "done"
+    assert run.checks["verdict"] == "unverified", run.checks
+    assert "Tests" in run.checks["reason"]

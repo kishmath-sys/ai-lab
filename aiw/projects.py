@@ -16,17 +16,18 @@ from .util import (MAX_UNDO_FILE, MAX_UNDO_TOTAL, data_dir, iter_project_files, 
 
 _LOCK = threading.RLock()
 
-CHECK_ROLES = {"check", "review", "test", "sign_off"}
+CHECK_ROLES = {"check", "review", "test", "sign_off", "verdict"}
 
 ROLE_LABELS = {
     "research": "Research", "plan": "Plan", "build": "Build", "write": "Write", "fix": "Fix", "check": "Check",
     "test": "Run and test", "review": "Review", "draft": "Draft", "merge": "Merge", "discuss": "Discuss",
     "sign_off": "Sign off", "team_plan": "Lead and split", "team_task": "Team task", "team_combine": "Combine",
+    "verdict": "Verdict",
 }
 
 ADDONS = {
     "accessibility": "Accessibility scan",
-    "word_copy": "Word copy",
+    "word_copy": "Simple Word copy",
     "privacy": "Privacy check",
     "undo": "Undo points",
     "lighter_drafts": "Lighter model drafts",
@@ -198,8 +199,16 @@ def _undo_dir(pid):
     return d
 
 
+_SNAP_LOCK = threading.Lock()
+
+
 def snapshot(p, label, agent=""):
     """Copy the project's files before an AI turn. Returns the undo point id."""
+    with _SNAP_LOCK:  # AIs working at the same time take turns making undo copies
+        return _snapshot(p, label, agent)
+
+
+def _snapshot(p, label, agent=""):
     root = Path(p["root"])
     uid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
     dest = _undo_dir(p["id"]) / uid
