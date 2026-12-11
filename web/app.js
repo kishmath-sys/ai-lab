@@ -497,6 +497,7 @@ function flowSummary(f) {
   if (f.mode === "discussion") return `Discussion, ${f.rounds} rounds, then ${label(f.builder)} builds`;
   if (f.mode === "draft_merge") return `Draft separately, ${label(f.merger)} merges, others sign off`;
   if (f.mode === "chat") return "Open chat";
+  if (f.mode === "team") return `Team: ${label(f.leader || proj().agents[0])} leads and combines, the others build parts at the same time`;
   return f.steps.map(s => `${label(s.agent)} ${G.st.roles[s.role] || s.role}`).join(", then ");
 }
 async function startRun() {
@@ -571,6 +572,7 @@ function renderRunArea() {
     if (r.usage && Object.keys(r.usage).length && !active()) html += `<p class="muted small" style="margin:0">This run used about: ${usageLine(r.usage)}</p>`;
     const notes = (r.notes || []).slice(-3);
     if (notes.length && active()) html += `<ul class="plain col small muted" style="gap:2px">${notes.map(n => `<li>${esc(n.text)}</li>`).join("")}</ul>`;
+    if (r.team && r.team.length) html += taskBoard(r);
     if (r.status === "done" && r.checks) html += `<div class="card"><h3>What the app checked</h3><ul class="plain col" style="gap:4px">${r.checks.results.map(c =>
       `<li><span class="pill ${c.status === "pass" ? "ok" : c.status === "fail" ? "bad" : ""}">${c.status}</span> ${esc(c.check)} <span class="muted small">${esc(c.detail)}</span></li>`).join("")}</ul></div>`;
   }
@@ -585,6 +587,16 @@ function renderRunArea() {
   renderTop();
   if (!active()) { const rc = $("#reqCard"); if (rc && !$("#req") && p.flow.mode !== "chat") renderRequest(); }
 }
+const TASK_STATE = {waiting: ["Waiting", ""], working: ["Working", "work"], done: ["Done", "ok"], failed: ["Failed", "bad"], skipped: ["Skipped", "warn"]};
+function taskBoard(r) {
+  const done = r.team.filter(t => t.status === "done").length;
+  return `<section class="card col" aria-label="Team tasks"><div class="row"><h3 style="margin:0">Team tasks</h3><span class="muted small">${done} of ${r.team.length} done</span></div>
+    <ol class="plain taskboard">${r.team.map(t => { const [txt, cls] = TASK_STATE[t.status] || [t.status, ""];
+      return `<li class="task" style="border-left-color:${color(t.agent)}"><div class="row" style="gap:8px"><b>${t.n}. ${esc(t.title)}</b><span class="grow"></span><span class="pill ${cls}">${txt}</span></div>
+        <span class="small"><b style="color:${color(t.agent)}">${esc(label(t.agent))}</b> <span class="muted">${esc((t.detail || "").slice(0, 140))}</span></span>
+        ${t.notes ? `<span class="small" style="color:var(--warn)">Sent back: ${esc(t.notes.slice(0, 140))}</span>` : ""}
+        <span class="muted small">Folder: ${esc(t.folder)}</span></li>`; }).join("")}</ol></section>`;
+}
 function usageLine(u) {
   const parts = Object.entries(u || {}).map(([a, x]) => `${label(a)} ${x.live ? "" : "~"}${x.pct}%`);
   return parts.length ? parts.join(", ") + " of each 5-hour window" : "nothing measured";
@@ -596,6 +608,8 @@ function sumUsage(list) {
   return out;
 }
 function flowStrip(p, r) {
+  // Show the run's own flow while it runs; once it's over, show the project's flow if it has been changed since.
+  if (r && !active() && JSON.stringify(r.flow) !== JSON.stringify(p.flow)) r = null;
   const f = (r && r.flow) || p.flow;
   let items;
   if (f.mode === "relay") {
@@ -607,10 +621,13 @@ function flowStrip(p, r) {
       const who = (r && r.handoffs && r.handoffs[s.agent]) || s.agent;
       return `<span class="step ${now ? "now" : ""}"><b style="color:${color(who)}">${esc(label(who))}</b> ${esc(G.st.roles[s.role] || s.role)}${s.lighter ? " (lighter)" : ""} ${state ? `<span class="pill ${state === "Done" ? "ok" : state === "Working" ? "work" : ""}">${state}</span>` : ""}</span>`;
     }).join(icon.arrow);
+  } else if (f.mode === "team") {
+    const lead = f.leader || p.agents[0];
+    items = `<span class="step"><b style="color:${color(lead)}">${esc(label(lead))}</b> leads</span>${icon.arrow}<span class="step">The team builds parts at the same time</span>${icon.arrow}<span class="step"><b style="color:${color(lead)}">${esc(label(lead))}</b> combines</span>`;
   } else items = `<span class="step">${esc(flowSummary(f))}</span>`;
   const tries = r && active() ? Object.entries(r.tries || {}).map(([k, v]) => `Step ${+k + 1}: ${v} sent back`).join(", ") : "";
-  return `<section class="card flowstrip" aria-label="Flow"><b>${{relay: "Relay", discussion: "Discussion", draft_merge: "Draft and merge"}[f.mode] || f.mode}</b>${items}
-    <span class="grow"></span><span class="muted small">Stops when the checker approves or after ${f.max_tries} tries${tries ? ". " + esc(tries) : ""}</span>
+  return `<section class="card flowstrip" aria-label="Flow"><b>${{relay: "Relay", discussion: "Discussion", draft_merge: "Draft and merge", team: "Team"}[f.mode] || f.mode}</b>${items}
+    <span class="grow"></span><span class="muted small">${f.mode === "team" ? `Stops when the leader accepts every part or after ${f.max_tries} rounds of redos` : `Stops when the checker approves or after ${f.max_tries} tries`}${tries ? ". " + esc(tries) : ""}</span>
     <button class="btn small" data-go="flow">Edit flow</button></section>`;
 }
 function pendingCard(item) {
@@ -793,7 +810,7 @@ function viewFlow() {
   $("#main").innerHTML = `<div class="row"><h2 style="margin:0;font-size:18px">Flow builder</h2><span class="muted">${esc(p.name)}</span><div class="grow"></div>
       <button class="btn" id="fbPreset">Save as preset</button><button class="btn primary" id="fbSave">Use this flow</button></div>
     <div class="files"><div class="col" style="flex:999 1 560px;min-width:0">
-      <div class="grid2" role="radiogroup" aria-label="How the AIs work together">${[["relay", "Relay (default)", "One AI at a time. A check step approves or sends work back."], ["discussion", "Discussion", "The AIs talk in one shared thread, then one builds and another checks."], ["draft_merge", "Draft and merge", "Each AI drafts on its own, one merges, the others sign off."], ["chat", "Open chat", "No flow. You talk to the AIs directly."]].map(([v, t, d]) =>
+      <div class="grid2" role="radiogroup" aria-label="How the AIs work together">${[["relay", "Relay (default)", "One AI at a time. A check step approves or sends work back."], ["discussion", "Discussion", "The AIs talk in one shared thread, then one builds and another checks."], ["draft_merge", "Draft and merge", "Each AI drafts on its own, one merges, the others sign off."], ["team", "Team", "A leader splits a big job into tasks, the others work on them at the same time, then the leader combines them."], ["chat", "Open chat", "No flow. You talk to the AIs directly."]].map(([v, t, d]) =>
         `<label class="card row" style="align-items:flex-start;gap:10px;${f.mode === v ? "border:2px solid var(--accent)" : ""}"><input type="radio" name="mode" value="${v}" ${f.mode === v ? "checked" : ""}><span><b>${t}</b><br><span class="muted">${d}</span></span></label>`).join("")}</div>
       ${f.mode === "relay" ? f.steps.map((s, i) => `<section class="card row" aria-label="Step ${i + 1}">
           <span class="pill" style="font-size:14px">${i + 1}</span>
@@ -807,6 +824,8 @@ function viewFlow() {
       ${f.mode === "discussion" ? `<section class="card row"><label class="row">Rounds ${sel([[1, "1"], [2, "2"], [3, "3"], [4, "4"], [5, "5"]], +f.rounds, 'id="fbRounds"')}</label>
           <label class="row">Builds the result ${sel(A, f.builder, 'id="fbBuilder"')}</label></section>` : ""}
       ${f.mode === "draft_merge" ? `<section class="card row"><label class="row">Merges the drafts ${sel(A, f.merger, 'id="fbMerger"')}</label></section>` : ""}
+      ${f.mode === "team" ? `<section class="card col"><label class="row">Team leader ${sel(A, f.leader || agents[0], 'id="fbLeader"')}</label>
+          <p class="muted small" style="margin:0">The leader splits the job into 2 to 8 tasks and gives each one to the best AI for it. Each task gets its own folder under team/, so the AIs never write over each other. The leader then checks the parts, sends any back to be redone, and combines them.</p></section>` : ""}
     </div>
     <aside class="col" style="flex:1 1 320px">
       <section class="card col"><h2>When does the run stop?</h2>
@@ -825,11 +844,13 @@ function viewFlow() {
   $("#fbRounds")?.addEventListener("change", e => f.rounds = +e.target.value);
   $("#fbBuilder")?.addEventListener("change", e => f.builder = e.target.value);
   $("#fbMerger")?.addEventListener("change", e => f.merger = e.target.value);
+  $("#fbLeader")?.addEventListener("change", e => f.leader = e.target.value);
   $("#fbTries").onchange = e => f.max_tries = +e.target.value;
   document.querySelectorAll("[data-preset]").forEach(b => b.onclick = () => {
     const pf = JSON.parse(JSON.stringify(presets[b.dataset.preset]));
     pf.steps = (pf.steps || []).map(s => agents.includes(s.agent) ? s : Object.assign(s, {agent: agents[0]}));
     if (!agents.includes(pf.builder)) pf.builder = agents[0]; if (!agents.includes(pf.merger)) pf.merger = agents[0];
+    if (pf.mode === "team" && !agents.includes(pf.leader)) pf.leader = agents[0];
     G.flow = pf; rerender(); toast(`Loaded preset: ${b.dataset.preset}. Press "Use this flow" to keep it.`); });
   $("#fbSave").onclick = () => guard(async () => {
     if (f.mode === "relay" && f.steps[0] && G.st.check_roles.includes(f.steps[0].role)) { toast("The first step can't be a check. There's nothing to check yet."); return; }

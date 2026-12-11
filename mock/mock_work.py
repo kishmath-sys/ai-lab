@@ -5,6 +5,7 @@ Special words you can put in a request to try things out:
   [choice-test]    the first build step asks you a question with a choice card
   [limit-codex]    Codex acts as if it ran out of usage (also [limit-claude], [limit-antigravity])
   [perm-test]      the ACP stand-ins ask permission once
+  [redo-once]      in team mode, the leader sends task 1 back once
 """
 import hashlib
 import os
@@ -28,6 +29,10 @@ def once(cwd, name):
 
 
 def role_of(prompt):
+    for words, role in (("Your step: lead the team", "team_plan"), ("Your step: do your team task", "team_task"),
+                        ("Your step: combine.", "team_combine")):
+        if words in prompt:
+            return role
     m = re.search(r"Your step: (research|plan|build|write|fix|merge|draft)", prompt)
     if m:
         return m.group(1)
@@ -61,7 +66,7 @@ def do_work(name, prompt, cwd, write):
     """Returns (reply_text, error_kind_or_None). write(rel, text) saves a file."""
     cwd = Path(cwd)
     role = role_of(prompt)
-    sub = re.search(r"Save everything for this item in the folder '([^']+)'", prompt)
+    sub = re.search(r"Save everything for this (?:item|task) in the folder '([^']+)'", prompt)
     if sub:
         inner = write
 
@@ -71,6 +76,23 @@ def do_work(name, prompt, cwd, write):
     if f"[limit-{name}]" in low:
         return f"You've hit your usage limit for {name}. Try again at 5:00 PM.", "limit"
     time.sleep(float(os.environ.get("AIW_MOCK_DELAY", "0.05")))
+    if role == "team_plan":
+        team = re.search(r"The team is: ([^.]+)\.", prompt)
+        names = [n.strip() for n in (team.group(1) if team else name).split(",")]
+        jobs = [("Outline", "Write outline.md with the main points"), ("Main page", "Build part.html"),
+                ("Practice questions", "Write questions.md with five questions and answers")]
+        if "[redo-once]" in low:
+            marker(cwd, "redo-wanted").write_text("x")
+        lines = [f"TASK: {t} || {names[i % len(names)]} || {d}" for i, (t, d) in enumerate(jobs)]
+        return "\n".join(lines) + "\nI'll combine the parts into lesson.html.", None
+    if role == "team_task":
+        write("part.md", f"# Part made by {name}\n\nDone for this task.\n")
+        return "Saved part.md in my task folder.", None
+    if role == "team_combine":
+        if marker(cwd, "redo-wanted").exists() and once(cwd, "redo"):
+            return "Task 1 is missing a point.\nREDO: 1 || Add a third main point", None
+        write("lesson.html", LESSON)
+        return "Combined every part into lesson.html.", None
     if role == "research":
         write("research-notes.md", f"# Research notes\n\nFound by {name} (stand-in).\n\n- Point one\n- Point two\n\n"
                                    "## Sources\n\n- Example source\n")

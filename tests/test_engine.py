@@ -317,3 +317,35 @@ def test_pick_browser():
     assert pick_browser("edge", both) == ("edge", "C:/edge.exe")
     assert pick_browser("default", both) == (None, None)
     assert pick_browser("auto", none) == (None, None)
+
+
+def test_team_mode(env):
+    E = env["E"]
+    p = make(env, "team")
+    assert p["flow"]["mode"] == "team" and p["flow"]["leader"] == "claude"
+    h = E.hub()
+    h.start_run(p["id"], "Make a short lesson on fractions [redo-once]", [])
+    ps = h.state(p["id"])
+    run = wait_run(ps)
+    assert run.status == "done", (run.status, run.error, run.notes)
+    roles = [(x["agent"], x["role"]) for x in run.history]
+    assert roles[0] == ("claude", "team_plan")
+    assert len(run.team) == 3 and all(t["status"] == "done" for t in run.team), run.team
+    assert {t["agent"] for t in run.team} == {"codex", "claude", "antigravity"}
+    root = Path(p["root"])
+    for t in run.team:
+        assert (root / t["folder"] / "part.md").exists(), t
+    # task 1 was sent back once and redone, then the leader combined
+    assert sum(1 for a, r in roles if r == "team_task") == 4, roles
+    assert sum(1 for a, r in roles if r == "team_combine") == 2, roles
+    assert (root / "lesson.html").exists()
+    assert run.team[0]["notes"] == "Add a third main point"
+
+
+def test_parse_tasks_and_redo():
+    import aiw.engine as E
+    labels = {"codex": "Codex", "claude": "Claude Code", "antigravity": "Antigravity"}
+    t = E.parse_tasks("Plan:\nTASK: Outline || Codex || outline.md\n**TASK: Page || claude || build page.html**\n"
+                      "TASK: Quiz || Somebody || questions\nTASK: bad line", labels)
+    assert [(x["title"], x["agent"]) for x in t] == [("Outline", "codex"), ("Page", "claude"), ("Quiz", None)]
+    assert E.parse_redo("REDO: 2 || fix the colors\nREDO: task 3 || more examples") == {2: "fix the colors", 3: "more examples"}

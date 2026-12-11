@@ -14,10 +14,13 @@ from . import settings as S
 from . import usage
 from .agents import make_agent
 from .bus import BUS
-from .util import diff_fingerprints, fingerprint, inside, now_iso, read_json, short, write_json, Throttle
+from .util import diff_fingerprints, slugify, fingerprint, inside, now_iso, read_json, short, write_json, Throttle
 
 VERDICT_RE = re.compile(r"VERDICT\s*:\s*\**\s*(APPROVE|APPROVED|SEND\s*BACK)", re.I)
 CHOICE_RE = re.compile(r"^\s*CHOICE\s*:\s*(.+)$", re.M)
+TASK_RE = re.compile(r"^\s*\**\s*TASK\s*:\s*(.+)$", re.M | re.I)
+REDO_RE = re.compile(r"^\s*\**\s*REDO\s*:\s*(.+)$", re.M | re.I)
+MAX_TEAM_TASKS = 8
 FILE_RE = re.compile(r"^=== FILE: (?P<name>[^\r\n]+?) ===[ \t]*\r?\n(?P<body>.*?)^=== END FILE ===[ \t]*$", re.M | re.S)
 ACTIVE = {"running", "paused", "needs_you", "finishing"}
 DRAFT_ROLES = {"research", "build", "write", "draft", "plan"}
@@ -44,6 +47,18 @@ ROLE_TEXT = {
     "merge": "Your step: merge. Read every draft below (the files are in the drafts/ folder). Make one final result "
              "that keeps the best parts of each, and save it in the project folder. {hint}",
     "sign_off": "Your step: read the merged result and the files. Approve it, or send it back with specific fixes.",
+    "team_plan": "Your step: lead the team. Split the request into 2 to 8 tasks that different AIs can do at the "
+                 "same time without touching each other's files. Give each task to the AI best suited to it. The "
+                 "team is: {team}. You may give tasks to yourself too. Don't do the tasks yet. Put each task on its "
+                 "own line, exactly like this:\nTASK: short title || AI name || what to do and which files to make\n"
+                 "After the task lines, add one sentence on how you will combine the parts.",
+    "team_task": "Your step: do your team task, described below. Other AIs are doing the other tasks at the same "
+                 "time, so stay inside your task's folder. {hint}",
+    "team_combine": "Your step: combine. Every team task is done, each in its own folder under team/. Open the files "
+                    "and check them. Fix small problems yourself, then combine the parts into the finished result "
+                    "the person asked for, saved in the project folder outside team/. {hint}\nIf a task needs its AI "
+                    "to redo it, don't combine yet. Instead write one line per task, like REDO: task number || what "
+                    "to fix, and stop there.",
 }
 CHECK_RULE = ("End your reply with exactly one line: VERDICT: APPROVE or VERDICT: SEND BACK. If you send it back, "
               "list the specific fixes above that line.")
@@ -54,6 +69,31 @@ def parse_verdict(text):
     if not found:
         return None
     return "send_back" if found[-1].upper().replace(" ", "").startswith("SEND") else "approve"
+
+
+def parse_tasks(text, labels):
+    """TASK: title || AI name || what to do. labels maps agent key to its name. Unknown names get None."""
+    tasks = []
+    for line in TASK_RE.findall(text or ""):
+        parts = [x.strip(" *") for x in line.split("||")]
+        if len(parts) < 3 or not parts[0]:
+            continue
+        who = parts[1].lower()
+        key = next((k for k, lab in labels.items() if k in who or lab.lower() in who or (who and who in lab.lower())),
+                   None)
+        tasks.append({"title": parts[0][:120], "agent": key, "detail": " || ".join(parts[2:]).strip()})
+    return tasks[:MAX_TEAM_TASKS]
+
+
+def parse_redo(text):
+    """REDO: task number || what to fix. Returns {number: notes}."""
+    out = {}
+    for line in REDO_RE.findall(text or ""):
+        parts = [x.strip() for x in line.split("||", 1)]
+        m = re.match(r"\D*(\d+)", parts[0])
+        if m:
+            out[int(m.group(1))] = parts[1] if len(parts) > 1 and parts[1] else "Redo this task."
+    return out
 
 
 def parse_choice(text):
@@ -326,6 +366,7 @@ class Run:
         self.handoffs = st.get("handoffs", {})
         self.out_of_usage = set(st.get("out_of_usage", []))
         self.sendback = st.get("sendback", {})
+        self.team = st.get("team") or []
         self.current = None
         self.paused = False
         self.agent_paused = set()
@@ -344,7 +385,7 @@ class Run:
                 "history": [{k: h.get(k) for k in ("n", "agent", "role", "label", "files", "verdict", "at", "kind",
                                                      "try", "lighter")} for h in self.history],
                 "max_tries": self.flow.get("max_tries", 3), "item": self.item, "batch_id": self.batch_id,
-                "usage": self.usage_report}
+                "usage": self.usage_report, "team": self.team}
 
     def save(self):
         data = self.public()
@@ -419,6 +460,8 @@ class Run:
                 self._discussion()
             elif mode == "draft_merge":
                 self._draft_merge()
+            elif mode == "team":
+                self._team()
             else:
                 self._relay()
             self._finish()
@@ -584,6 +627,102 @@ class Run:
             self.phase = "merge"
             self.save()
 
+    # ---------------------------------------------------------------- team mode
+    def _team(self):
+        """A leader splits the job into tasks, the team works on them at the same time, the leader combines."""
+        p = self.ps.project
+        cfg = S.load()
+        agents = list(p["agents"])
+        leader = self.flow.get("leader") if self.flow.get("leader") in agents else agents[0]
+        labels = {a: cfg["agents"][a]["label"] for a in agents}
+        max_tries = int(self.flow.get("max_tries", 3))
+        if self.phase in ("main", "plan"):
+            self.phase = "plan"
+            self.save()
+            tasks, extra = [], ""
+            for _attempt in range(2):
+                res, _used = self._turn(leader, "team_plan", 0, extra=extra)
+                tasks = parse_tasks(res.text, labels)
+                if tasks:
+                    break
+                extra = "Your last reply had no TASK lines. Reply again with the TASK lines, one per task."
+            if not tasks:
+                choice = self.needs_you(f"{labels[leader]} didn't split the job into tasks. What next?",
+                                        [f"Let {labels[leader]} do the whole job", "Stop the run"], agent=leader)
+                if choice.startswith("Stop"):
+                    raise Stop()
+                tasks = [{"title": "The whole job", "agent": leader, "detail": "Do everything the request asks."}]
+            members = [a for a in agents if a != leader] or [leader]
+            for i, t in enumerate(tasks):
+                t["agent"] = t["agent"] or members[i % len(members)]
+                t.update(n=i + 1, status="waiting", notes="",
+                         folder=f"team/{i + 1:02d}-{slugify(t['title'], 'task').replace(' ', '-').lower()}")
+            self.team = tasks
+            self.note(f"{labels[leader]} split the job into {len(tasks)} tasks.")
+            self.phase = "work"
+            self.save()
+        for t in self.team:  # after a resume, unfinished tasks start over
+            if t["status"] == "working":
+                t["status"] = "waiting"
+        while True:
+            self._check_stop()
+            if self.phase == "work":
+                self._team_work()
+                self.phase = "combine"
+                self.save()
+            res, _used = self._turn(leader, "team_combine", 1)
+            redo = {n: why for n, why in parse_redo(res.text).items() if any(t["n"] == n for t in self.team)}
+            if not redo:
+                self.note(f"{labels[leader]} combined the team's work.")
+                return
+            self.tries[1] = self.tries.get(1, 0) + 1
+            if self.tries[1] >= max_tries:
+                choice = self.needs_you(f"Tasks were sent back {self.tries[1]} times. What next?",
+                                        ["Accept the work as it is", "One more try", "Stop the run"], agent=leader)
+                if choice.startswith("Accept"):
+                    return
+                if choice.startswith("Stop"):
+                    raise Stop()
+                self.tries[1] -= 1
+            for t in self.team:
+                if t["n"] in redo:
+                    t.update(status="waiting", notes=redo[t["n"]])
+            self.note(f"{labels[leader]} sent {len(redo)} task(s) back to be redone.")
+            self.phase = "work"
+            self.save()
+
+    def _team_work(self):
+        by_agent = {}
+        for t in self.team:
+            if t["status"] != "done":
+                by_agent.setdefault(t["agent"], []).append(t)
+
+        def work(agent_key, tasks):
+            for t in tasks:
+                if self.stop_flag:
+                    return
+                t["status"] = "working"
+                self.save()
+                try:
+                    self._turn(agent_key, "team_task", 2, task=t)
+                    t["status"] = "done"
+                except Skip:
+                    t["status"] = "skipped"
+                except Stop:
+                    t["status"] = "waiting"
+                    return
+                except Exception as exc:
+                    t["status"] = "failed"
+                    self.note(f"Task {t['n']} failed: {exc}", "error")
+                self.save()
+
+        threads = [threading.Thread(target=work, args=(a, ts), daemon=True) for a, ts in by_agent.items()]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self._check_stop()
+
     def _parallel(self, jobs, target=None):
         results = {}
 
@@ -606,7 +745,7 @@ class Run:
         return [(a, results.get(a)) for a, _r, _i in jobs]
 
     # ---------------------------------------------------------------- one AI turn
-    def _turn(self, agent_key, role, idx, target=None, lighter=None, round_=None):
+    def _turn(self, agent_key, role, idx, target=None, lighter=None, round_=None, task=None, extra=""):
         p = self.ps.project
         cfg = S.load()
         addons = p.get("addons", {})
@@ -619,17 +758,16 @@ class Run:
         if panel.get("lighter"):
             lighter = True
         choices = 0
-        extra = ""
         while True:
             self._check_stop()
             self._wait_unpaused(key)
             agent = self.ps.agent(key)
-            label = self._label(idx, role, key, round_)
+            label = f"Task {task['n']}: {task['title']}" if task else self._label(idx, role, key, round_)
             est = usage.snapshot(cfg).get(key, {})
             if est.get("low"):
                 self.ps.hub.emit(self.pid, key, "system",
                                  text=f"{agent.label} is running low (about {est['five_h'].get('left')}% left).")
-            prompt = self._prompt(key, role, idx, target, round_, extra)
+            prompt = self._prompt(key, role, idx, target, round_, extra, task)
             undo_id = P.snapshot(p, label, key) if addons.get("undo") else None
             before = fingerprint(p["root"])
             self.current = {"agent": key, "label": label, "role": role,
@@ -714,7 +852,7 @@ class Run:
         return f"Step {idx + 1} {role_label}" + (" (fixing what was sent back)" if again else "")
 
     # ---------------------------------------------------------------- the prompt
-    def _prompt(self, key, role, idx, target, round_, extra):
+    def _prompt(self, key, role, idx, target, round_, extra, task=None):
         p = self.ps.project
         cfg = S.load()
         agent = self.ps.agent(key)
@@ -736,7 +874,7 @@ class Run:
         hint = p.get("hint", "")
         role_text = ROLE_TEXT.get(role, ROLE_TEXT["build"]).format(
             hint=hint, target=(target + 1) if target is not None else "", round=round_[0] if round_ else "",
-            rounds=round_[1] if round_ else "")
+            rounds=round_[1] if round_ else "", team=", ".join(cfg["agents"][a]["label"] for a in p["agents"]))
         parts = [
             f"You are {label}, one of several AIs taking turns on one project in AI Workspace. "
             f"Other AIs here: {', '.join(others) or 'none'}.",
@@ -764,6 +902,16 @@ class Run:
             parts.append("Message from the person while you were working:\n" + "\n".join(msgs))
         if extra:
             parts.append(extra)
+        if task:
+            parts.append(f"Your task ({task['n']} of {len(self.team)}): {task['title']}\n{task['detail']}\n"
+                         f"Save everything for this task in the folder '{task['folder']}' inside the project folder, "
+                         f"and nowhere else.")
+            if task.get("notes"):
+                parts.append(f"The leader sent this task back. Fix these points:\n{short(task['notes'], 4000)}")
+        if role == "team_combine" and self.team:
+            parts.append("The tasks:\n" + "\n".join(
+                f"{t['n']}. {t['title']} ({cfg['agents'][t['agent']]['label']}, {t['status']}): folder {t['folder']}"
+                for t in self.team))
         parts.append(role_text)
         rules = ["Rules for your reply:",
                  "- Do the work with your own tools and save files directly in the project folder. If you can't "
