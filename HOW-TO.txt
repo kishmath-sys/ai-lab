@@ -1,4 +1,4 @@
-AI WORKSPACE 1.1
+AI WORKSPACE 1.3
 ================
 
 What it is
@@ -32,6 +32,35 @@ Press it, and AI Workspace closes and reopens on the new version. Your projects 
 settings are kept. (Settings > Version and updates can also install from any zip.)
 There is no .exe because Smart App Control blocks unsigned programs. Python is signed,
 so this way works with Smart App Control on.
+
+New in 1.3
+----------
+Canvas          - press Canvas at the top. The AIs become cards you can move around,
+                  with arrows showing how work passes between them. Drag a card by
+                  its title, or focus its Move button and use the arrow keys. Press
+                  Tidy up the cards to put them back in order. Panels switches back.
+Team mode       - pick the Team project template, or Team in the flow builder. The
+                  leader AI splits the job into tasks, the others work on them at the
+                  same time (each in its own folder under team/), then the leader
+                  checks the parts, sends any back, and combines them.
+Notifications   - Windows pops up a notice when a run finishes or an AI needs you.
+                  The first run asks permission once. Settings > Windows
+                  notifications has the switches and a test button.
+Gmail notice    - removed. If you had set it up, the saved app password was deleted
+                  from AI Workspace's settings. You can also remove that app password
+                  in your Google Account.
+Accessibility   - every screen checked against WCAG 2.1 AA, a skip link, keyboard
+                  moving on the canvas, screen reader announcements, high contrast.
+
+New in 1.2
+----------
+Drag and drop   - drag files or images from File Explorer onto the request box to
+                  attach them. Or copy a screenshot and press Ctrl+V. Dropping a
+                  folder offers to link it. In open chat, attached files go with
+                  your next message. Images can't be checked for private details,
+                  so the privacy check asks you to look them over.
+Chrome          - the window opens in Chrome when it is installed. Choose Chrome,
+                  Edge or your default browser in Settings, Defaults.
 
 New in 1.1
 ----------
@@ -103,9 +132,6 @@ Permissions (set per project):
   Plan only     - read and research, no changes.
 AI Workspace only lets the AIs read and write inside the project folder, but a
 command run by an AI could still reach outside it. Keep important files elsewhere.
-
-Gmail notice: Settings > Gmail notice. Use a Gmail app password
-(Google Account > Security > App passwords). It is saved only on this computer.
 
 Where things are kept
 ---------------------

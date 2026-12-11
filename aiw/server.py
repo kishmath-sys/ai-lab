@@ -315,9 +315,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, self._upload(body))
             if path == "/api/settings":
                 changes = body or {}
-                gmail = changes.get("gmail")
-                if gmail is not None and not gmail.get("app_password"):
-                    gmail.pop("app_password", None)  # blank means keep the saved one
+                changes.pop("gmail", None)
                 cfg = S.update(changes)
                 for ps in list(hub().states.values()):
                     ps.reload()
@@ -381,6 +379,21 @@ class Handler(BaseHTTPRequestHandler):
         UPLOADS[uid] = {"path": str(target), "name": name, "scan": scan}
         return {"id": uid, "name": name, "size": target.stat().st_size, "scan": scan}
 
+    @staticmethod
+    def _attachments(body):
+        """Turn uploaded file ids and privacy choices into items the engine saves in the project's inputs folder."""
+        out = []
+        for a in body.get("attachments") or []:
+            up = UPLOADS.get(a.get("id"))
+            if not up:
+                continue
+            item = {"name": up["name"], "staged_path": up["path"], "decision": a.get("decision", "keep")}
+            if item["decision"] == "replaced":
+                text = privacy.extract_text(up["path"]) or ""
+                item["sanitized_text"] = privacy.apply(text, up["scan"]["findings"], {}, True)
+            out.append(item)
+        return out
+
     def _sanitize(self, project, text, decisions):
         if not project.get("addons", {}).get("privacy"):
             return text
@@ -393,7 +406,8 @@ class Handler(BaseHTTPRequestHandler):
         p = ps.project
         if rest == "update":
             allowed = {k: body[k] for k in ("name", "flow", "addons", "permission", "agents", "panels", "checks",
-                                            "hint", "commands", "always_replace_names", "root", "notes") if k in body}
+                                            "hint", "commands", "always_replace_names", "root", "notes", "layout", "canvas")
+                       if k in body}
             if "notes" in allowed:
                 allowed["notes"] = self._sanitize(ps.project, allowed["notes"] or "", body.get("decisions"))
             p = P.save(dict(ps.project, **allowed))
@@ -402,16 +416,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, p)
         if rest == "run":
             request = self._sanitize(p, body.get("request", ""), body.get("decisions"))
-            attachments = []
-            for a in body.get("attachments") or []:
-                up = UPLOADS.get(a.get("id"))
-                if not up:
-                    continue
-                item = {"name": up["name"], "staged_path": up["path"], "decision": a.get("decision", "keep")}
-                if item["decision"] == "replaced":
-                    text = privacy.extract_text(up["path"]) or ""
-                    item["sanitized_text"] = privacy.apply(text, up["scan"]["findings"], {}, True)
-                attachments.append(item)
+            attachments = self._attachments(body)
             if body.get("always_replace_names") is not None:
                 P.save(dict(p, always_replace_names=bool(body["always_replace_names"])))
                 ps.reload()
@@ -456,6 +461,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"items": batch_items(p, body.get("source"))})
         if rest == "message":
             text = self._sanitize(p, body.get("text", ""), body.get("decisions"))
+            if body.get("attachments"):
+                if body.get("always_replace_names") is not None:
+                    P.save(dict(p, always_replace_names=bool(body["always_replace_names"])))
+                    ps.reload()
+                saved = [s["saved_as"] for s in h._save_attachments(p, self._attachments(body)) if s.get("saved_as")]
+                if saved:
+                    text += ("\n\nI attached " + ("this file" if len(saved) == 1 else "these files") +
+                             " in the project folder:\n" + "\n".join(f"- {s}" for s in saved))
             targets = p["agents"] if body.get("agent") == "all" else [body.get("agent")]
             return self._send(200, {"result": [ps.message(t, text) for t in targets if t in p["agents"]]})
         if rest == "control":

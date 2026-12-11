@@ -1,7 +1,8 @@
 /* AI Workspace window. Plain JavaScript, no build step. */
 "use strict";
 const TOKEN = new URLSearchParams(location.search).get("token") || "";
-const G = {st: null, pid: localStorage.getItem("aiw.pid"), ps: null, view: "workspace", uploads: [],
+const store = {get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* storage off */ } }};
+const G = {st: null, pid: store.get("aiw.pid"), ps: null, view: "workspace", uploads: [],
   files: null, fileSel: null, fileView: null, newp: null, flow: null, selftest: null, agentState: {},
   draftReq: "", chatText: "", update: null, runMode: "once",
   batchSrc: {kind: "folder", folder: "", pattern: "*.docx, *.pdf, *.txt, *.md", items: ""}};
@@ -39,6 +40,7 @@ const icon = {
   pause: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 5v14M15 5v14"/></svg>',
   play: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 5l12 7-12 7z"/></svg>',
   stop: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>',
+  move: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg>',
   arrow: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#57606A" stroke-width="2" stroke-linecap="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
   gear: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>'
 };
@@ -57,6 +59,7 @@ async function boot() {
   render();
   connect();
   checkUpdate(); setInterval(checkUpdate, 120000);
+  setupDropAndPaste();
 }
 async function checkUpdate() {
   try { const r = await api("/api/update/check"); G.update = r.update; renderUpdateBanner(); } catch (e) { /* offline is fine */ }
@@ -65,6 +68,7 @@ function renderUpdateBanner() {
   let el = $("#updBanner");
   if (!G.update) { if (el) el.remove(); return; }
   if (!el) { el = document.createElement("div"); el.id = "updBanner"; el.className = "banner ok"; el.style.margin = "12px 16px 0";
+    el.setAttribute("role", "region"); el.setAttribute("aria-label", "Update available");
     $("#app").insertBefore(el, $(".body")); }
   el.innerHTML = `<b>AI Workspace ${esc(G.update.version)} is ready to install.</b><span class="muted">Found ${esc(G.update.name)} in your Downloads.</span>
     <div class="grow"></div><button class="btn primary small" id="updGo">Install update</button>`;
@@ -78,11 +82,53 @@ async function installUpdate(path) {
   });
 }
 async function loadProject(pid) {
-  G.pid = pid; localStorage.setItem("aiw.pid", pid);
+  G.pid = pid; store.set("aiw.pid", pid);
   G.ps = await api(`/api/project/${pid}`);
   G.uploads = []; G.files = null; G.fileSel = null; G.flow = null;
+  if (G.ps.run) lastStatus["run" + G.ps.run.id] = G.ps.run.status;
+  if (G.ps.batch) lastStatus["batch" + G.ps.batch.id] = G.ps.batch.status;
 }
 async function refreshState() { G.st = await api("/api/state"); }
+
+// ------------------------------------------------------------------ Windows notifications
+const notifyPerm = () => ("Notification" in window) ? Notification.permission : "unsupported";
+function notifyStateText() {
+  return {granted: "Notifications are allowed.", denied: "Notifications are blocked for AI Workspace. To allow them, click the lock or tune icon at the left of the window's title bar, then turn on Notifications.",
+    default: "AI Workspace needs your permission once to show notifications.", unsupported: "This browser can't show notifications. Open AI Workspace in Chrome or Edge."}[notifyPerm()];
+}
+function firstRunNotifyAsk() {
+  // The first time you start a run, let Windows ask once whether AI Workspace may show notifications.
+  const asked = store.get("aiw.notifyAsked") === "1"; store.set("aiw.notifyAsked", "1");
+  if (!asked && notifyPerm() === "default") askNotifyPermission();
+}
+async function askNotifyPermission() { if (notifyPerm() === "default") { try { await Notification.requestPermission(); } catch (e) { /* older browsers */ } } }
+const lastStatus = {};
+function notify(title, body, pid, always) {
+  if (notifyPerm() !== "granted") return;
+  if (!always && document.visibilityState === "visible" && document.hasFocus()) return;  // you're looking at it already
+  try {
+    const n = new Notification(title, {body, tag: pid ? "aiw-" + pid : "aiw", renotify: true});
+    n.onclick = () => { window.focus(); n.close(); if (pid && pid !== G.pid) guard(async () => { await loadProject(pid); G.view = "workspace"; render(); }); };
+  } catch (e) { /* notifications unavailable */ }
+}
+function notifyFor(ev) {
+  const nt = (G.st && G.st.settings && G.st.settings.notifications) || {};
+  const pname = id => ((G.st && G.st.projects) || []).find(p => p.id === id)?.name || "A project";
+  if (ev.type === "run" && ev.run) {
+    const key = "run" + ev.run.id, prev = lastStatus[key], st = ev.run.status; lastStatus[key] = st;
+    if (!prev || prev === st || ev.run.batch_id) return;
+    if (nt.finished !== false && ["done", "failed", "stopped"].includes(st)) {
+      const v = st === "done" ? (VERDICT[ev.run.verdict] || ["Done"])[0] : STATUS[st][0];
+      notify(`${pname(ev.pid)}: run finished`, `Result: ${v}. ${(ev.run.request || "").slice(0, 90)}`, ev.pid);
+    }
+  } else if (ev.type === "batch" && ev.batch) {
+    const key = "batch" + ev.batch.id, prev = lastStatus[key], st = ev.batch.status; lastStatus[key] = st;
+    if (prev && prev !== st && nt.finished !== false && ["done", "failed"].includes(st))
+      notify(`${pname(ev.pid)}: batch ${st === "done" ? "finished" : "stopped with a problem"}`, `${ev.batch.done} of ${ev.batch.total} items done.`, ev.pid);
+  } else if (ev.type === "pending" && ev.item && nt.needs_you !== false) {
+    notify(`${label(ev.item.agent)} needs you`, `${pname(ev.pid)}: ${ev.item.title}`, ev.pid);
+  }
+}
 
 function connect() {
   const es = new EventSource("/api/events?token=" + encodeURIComponent(TOKEN));
@@ -93,9 +139,12 @@ function connect() {
 let panelTimers = {};
 function onEvent(ev) {
   const mine = ev.pid && ev.pid === G.pid && G.ps;
+  notifyFor(ev);
   switch (ev.type) {
     case "agent":
       if (!mine) return;
+      if (ev.kind === "turn_end") announce(`${label(ev.agent)} finished its turn. Its messages are in its ${layout() === "canvas" ? "card" : "panel"}.`);
+      if (ev.kind === "turn_start" && ev.label) announce(`${label(ev.agent)} started: ${ev.label}.`);
       addToTranscript(ev.agent, ev.kind, ev);
       if (G.view === "workspace") schedulePanel(ev.agent);
       break;
@@ -112,6 +161,7 @@ function onEvent(ev) {
       if (!mine) return;
       G.ps.pending = (G.ps.pending || []).filter(p => p.id !== ev.item.id).concat([ev.item]);
       if (G.view !== "workspace") toast(`${label(ev.item.agent)} needs you: ${ev.item.title}`);
+      else announce(`${label(ev.item.agent)} needs you: ${ev.item.title}. The choices are in its ${layout() === "canvas" ? "card" : "panel"}.`);
       rerenderWorkspaceBits(ev.item.agent);
       break;
     case "pending_done":
@@ -194,10 +244,10 @@ function renderTop() {
   $("#top").innerHTML = `
     <div class="logo"><div class="mark" aria-hidden="true">AW</div><h1>AI Workspace</h1></div>
     ${projSel}
-    <div class="seg" role="group" aria-label="Layout">
-      <button aria-pressed="true">Panels</button>
-      <button disabled title="Free-form canvas layout is coming in a later version">Canvas (soon)</button>
-    </div>
+    ${G.ps ? `<div class="seg" role="group" aria-label="Layout">
+      <button data-layout="panels" aria-pressed="${layout() === "panels"}">Panels</button>
+      <button data-layout="canvas" aria-pressed="${layout() === "canvas"}">Canvas</button>
+    </div>` : ""}
     <span id="conn" class="muted small" aria-live="polite"></span>
     <div class="grow"></div>
     <div class="row chips" style="gap:8px" aria-label="Usage left">${chips}</div>
@@ -207,6 +257,12 @@ function renderTop() {
   $("#pauseAll")?.addEventListener("click", () => control("pause_all"));
   $("#resumeAll")?.addEventListener("click", () => control("resume_all"));
   $("#stopAll")?.addEventListener("click", () => control("stop_all"));
+  document.querySelectorAll("#top [data-layout]").forEach(b => b.onclick = () => guard(async () => {
+    if (layout() === b.dataset.layout) return;
+    G.ps.project = await api(`/api/project/${G.pid}/update`, {layout: b.dataset.layout});
+    G.view = "workspace"; render();
+    const live = $("#boardLive") || $("#conn"); if (live) live.textContent = b.dataset.layout === "canvas" ? "Canvas layout on." : "Panels layout on.";
+  }));
   bindGo($("#top"));
 }
 function bindGo(root) { root.querySelectorAll("[data-go]").forEach(b => b.addEventListener("click", () => go(b.dataset.go))); }
@@ -223,10 +279,21 @@ function renderSide() {
     await loadProject(b.dataset.pid); G.view = "workspace"; render();
   })));
 }
+const VIEW_NAMES = {workspace: "Workspace", new: "New project", flow: "Flow builder", files: "Files and undo points", usage: "Usage and backups", settings: "Settings"};
 function renderMain() {
   const views = {workspace: viewWorkspace, new: viewNew, flow: viewFlow, files: viewFiles, usage: viewUsage, settings: viewSettings};
   if (!G.pid && !["new", "settings"].includes(G.view)) G.view = "new";
   (views[G.view] || viewWorkspace)();
+  const pn = G.ps && G.view !== "new" && G.view !== "settings" ? proj().name + " - " : "";
+  document.title = `${VIEW_NAMES[G.view] || "Workspace"} - ${pn}AI Workspace`;
+}
+// Screen reader announcements for things that happen while you're elsewhere on the page.
+let announceTimer = null;
+function announce(text) {
+  const el = $("#announce"); if (!el) return;
+  text = text.replace(/([.?!])\./g, "$1");
+  el.textContent = ""; clearTimeout(announceTimer);
+  announceTimer = setTimeout(() => { el.textContent = text; }, 60);
 }
 async function control(action, agent) { await guard(() => api(`/api/project/${G.pid}/control`, {action, agent})); }
 
@@ -245,10 +312,124 @@ function viewWorkspace() {
     <div class="row small" id="ctxRow"></div>
     <section class="card" id="reqCard" aria-label="${chat ? "Ask the AIs" : "Request"}"></section>
     <div id="runArea" class="col"></div>
-    <div class="panels" id="panels">${p.agents.map(a => `<section class="panel" id="panel-${a}" aria-label="${esc(label(a))} panel"></section>`).join("")}</div>`;
+    ${layout() === "canvas" ? `<div class="board-tools row"><span class="muted small" id="boardHelp">Drag a card by its title to move it, or focus its Move button and use the arrow keys. Drag the bottom-right corner to resize.</span>
+        <div class="grow"></div><span class="sr" aria-live="polite" id="boardLive"></span><button class="btn small" id="boardReset">Tidy up the cards</button></div>
+      <div class="board-wrap" role="region" aria-label="Canvas" tabindex="-1"><div class="board" id="panels">
+        <svg class="links" id="links" aria-hidden="true"></svg>
+        ${p.agents.map(a => `<section class="panel" id="panel-${a}" aria-label="${esc(label(a))} card"></section>`).join("")}
+        <p class="sr" id="linkText"></p></div></div>` :
+      `<div class="panels" id="panels">${p.agents.map(a => `<section class="panel" id="panel-${a}" aria-label="${esc(label(a))} panel"></section>`).join("")}</div>`}`;
   $("#openFolder").onclick = () => guard(() => api(`/api/project/${G.pid}/open`, {}));
   renderContext(); renderRequest(); renderRunArea();
   for (const a of p.agents) renderPanel(a, true);
+  if (layout() === "canvas") setupBoard();
+}
+
+// ------------------------------------------------------------------ canvas layout
+const CARD_W = 380, CARD_H = 470, GAP = 110;
+const layout = () => (G.ps && proj().layout === "canvas") ? "canvas" : "panels";
+function defaultSpots(p) {
+  const out = {};
+  if (p.flow.mode === "team") {
+    const lead = p.agents.includes(p.flow.leader) ? p.flow.leader : p.agents[0];
+    const others = p.agents.filter(a => a !== lead);
+    const rowW = others.length * (CARD_W + GAP) - GAP;
+    out[lead] = {x: Math.max(20, 20 + rowW / 2 - CARD_W / 2), y: 20};
+    others.forEach((a, i) => out[a] = {x: 20 + i * (CARD_W + GAP), y: 20 + CARD_H + GAP});
+    return out;
+  }
+  const order = p.flow.mode === "relay" ? [...new Set(p.flow.steps.map(s => s.agent).concat(p.agents))].filter(a => p.agents.includes(a)) : p.agents;
+  order.forEach((a, i) => out[a] = {x: 20 + i * (CARD_W + GAP), y: 20});
+  return out;
+}
+function cardSpot(a) {
+  const p = proj(); const saved = (p.canvas || {})[a]; const d = defaultSpots(p)[a] || {x: 20, y: 20};
+  return Object.assign({x: d.x, y: d.y, w: CARD_W, h: CARD_H}, saved || {});
+}
+function placeCards() {
+  const board = $("#panels.board"); if (!board) return;
+  let maxX = 0, maxY = 0;
+  for (const a of proj().agents) {
+    const el = $(`#panel-${a}`), s = cardSpot(a); if (!el) continue;
+    Object.assign(el.style, {left: s.x + "px", top: s.y + "px", width: s.w + "px", height: s.h + "px"});
+    maxX = Math.max(maxX, s.x + s.w); maxY = Math.max(maxY, s.y + s.h);
+  }
+  board.style.width = Math.max(maxX + 260, board.parentElement.clientWidth - 2) + "px";
+  board.style.height = Math.max(maxY + 160, 560) + "px";
+  drawLinks();
+}
+function flowLinks(p) {
+  const f = p.flow, A = p.agents, out = [];
+  if (f.mode === "relay") f.steps.forEach((s, i) => { const prev = f.steps[i - 1];
+    if (prev && prev.agent !== s.agent && A.includes(prev.agent) && A.includes(s.agent)) out.push({from: prev.agent, to: s.agent, text: G.st.roles[s.role] || s.role}); });
+  else if (f.mode === "draft_merge") { const m = A.includes(f.merger) ? f.merger : A[0]; A.filter(a => a !== m).forEach(a => out.push({from: a, to: m, text: "Draft"})); }
+  else if (f.mode === "team") { const l = A.includes(f.leader) ? f.leader : A[0]; A.filter(a => a !== l).forEach(a => out.push({from: l, to: a, text: "Tasks", two: true})); }
+  else if (f.mode === "discussion") A.forEach((a, i) => A.slice(i + 1).forEach(b => out.push({from: a, to: b, text: "", two: true})));
+  return out;
+}
+function edgePoint(r, toward) {  // where the line from the card's center toward a point leaves the card
+  const cx = r.x + r.w / 2, cy = r.y + r.h / 2, dx = toward.x - cx, dy = toward.y - cy;
+  if (!dx && !dy) return {x: cx, y: cy};
+  const t = Math.min(dx ? (r.w / 2) / Math.abs(dx) : Infinity, dy ? (r.h / 2) / Math.abs(dy) : Infinity);
+  return {x: cx + dx * t, y: cy + dy * t};
+}
+function drawLinks() {
+  const svg = $("#links"); if (!svg) return;
+  const p = proj(), r = run(), cur = r && active() && r.current ? r.current.agent : null;
+  const links = flowLinks(p);
+  const parts = links.map(l => {
+    const a = cardSpot(l.from), b = cardSpot(l.to);
+    const p1 = edgePoint(a, {x: b.x + b.w / 2, y: b.y + b.h / 2}), p2 = edgePoint(b, {x: a.x + a.w / 2, y: a.y + a.h / 2});
+    const live = cur && (l.to === cur || (l.two && l.from === cur));
+    const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
+    return `<line x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}" class="${live ? "live" : ""}" marker-end="url(#${live ? "headLive" : "head"})" ${l.two && !l.text ? "" : ""}/>
+      ${l.text ? `<g class="lbl"><rect x="${mx - 4 - l.text.length * 3.6}" y="${my - 12}" width="${8 + l.text.length * 7.2}" height="22" rx="11"/><text x="${mx}" y="${my + 4}" text-anchor="middle">${esc(l.text)}</text></g>` : ""}`;
+  }).join("");
+  svg.innerHTML = `<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#57606A"/></marker>
+    <marker id="headLive" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#1D4ED8"/></marker></defs>${parts}`;
+  const t = $("#linkText");
+  if (t) t.textContent = links.length ? "How work moves between the cards: " + links.map(l => `${label(l.from)} to ${label(l.to)}${l.text ? " (" + l.text + ")" : ""}`).join("; ") + "." : "";
+}
+let saveSpotsTimer = null;
+function saveSpots(spots) {
+  const p = proj(); p.canvas = Object.assign({}, p.canvas || {}, spots);
+  clearTimeout(saveSpotsTimer);
+  saveSpotsTimer = setTimeout(() => guard(async () => { G.ps.project = await api(`/api/project/${G.pid}/update`, {canvas: proj().canvas}); }), 400);
+}
+function setupBoard() {
+  const board = $("#panels.board"); if (!board) return;
+  placeCards();
+  $("#boardReset").onclick = () => guard(async () => { G.ps.project = await api(`/api/project/${G.pid}/update`, {canvas: {}}); placeCards(); toast("Cards tidied up."); });
+  let drag = null;
+  board.addEventListener("pointerdown", e => {
+    const head = e.target.closest(".panel .ph .t"); if (!head || e.button !== 0) return;
+    if (e.target.closest("button, select, input, a, label")) return;
+    const card = head.closest(".panel"), a = card.id.slice(6), s = cardSpot(a);
+    drag = {a, card, sx: e.clientX, sy: e.clientY, x0: s.x, y0: s.y};
+    card.classList.add("dragging"); head.setPointerCapture(e.pointerId); e.preventDefault();
+  });
+  board.addEventListener("pointermove", e => {
+    if (!drag) return;
+    const x = Math.max(0, drag.x0 + e.clientX - drag.sx), y = Math.max(0, drag.y0 + e.clientY - drag.sy);
+    proj().canvas = Object.assign({}, proj().canvas || {}, {[drag.a]: Object.assign(cardSpot(drag.a), {x, y})});
+    drag.card.style.left = x + "px"; drag.card.style.top = y + "px"; drawLinks();
+  });
+  const end = () => { if (!drag) return; drag.card.classList.remove("dragging"); saveSpots({[drag.a]: cardSpot(drag.a)}); drag = null; placeCards(); };
+  board.addEventListener("pointerup", end); board.addEventListener("pointercancel", end);
+  board.addEventListener("keydown", e => {
+    const btn = e.target.closest("[data-move]"); if (!btn) return;
+    const step = e.shiftKey ? 80 : 20, d = {ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step]}[e.key];
+    if (!d) return; e.preventDefault();
+    const a = btn.dataset.move, s = cardSpot(a); s.x = Math.max(0, s.x + d[0]); s.y = Math.max(0, s.y + d[1]);
+    saveSpots({[a]: s}); placeCards();
+    const live = $("#boardLive"); if (live) live.textContent = `${label(a)} card moved to ${s.x}, ${s.y}.`;
+  });
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(entries => { for (const en of entries) {
+      const card = en.target, a = card.id.slice(6), s = cardSpot(a), w = Math.round(card.offsetWidth), h = Math.round(card.offsetHeight);
+      if (Math.abs(w - s.w) > 4 || Math.abs(h - s.h) > 4) { saveSpots({[a]: Object.assign(s, {w, h})}); drawLinks(); } } });
+    proj().agents.forEach(a => { const el = $(`#panel-${a}`); if (el) ro.observe(el); });
+  }
 }
 function renderContext() {
   const p = proj(); const row = $("#ctxRow"); if (!row) return;
@@ -299,7 +480,12 @@ function renderRequest() {
       <input id="askAll" type="text" style="flex:1;min-height:44px" placeholder="Ask every AI the same thing" value="${esc(G.chatText)}">
       <button class="btn primary" id="askAllBtn">Send to all</button>
       <button class="btn" id="discussBtn" title="Each AI reads the others' latest answers and responds">Have them respond to each other</button></div>
-      <p class="muted small" style="margin:6px 0 0">Or type into one AI's panel to talk to it alone.</p>`;
+      <p class="muted small" style="margin:6px 0 0">Or type into one AI's panel to talk to it alone.</p>
+      <ul class="plain col" id="atts" style="margin-top:8px;gap:6px"></ul>
+      <div class="row" style="margin-top:8px"><label class="btn small" for="fileIn">Attach files</label><input id="fileIn" type="file" multiple class="sr">
+        <span class="muted small">${DROP_HINT} Files go with your next message.</span></div>`;
+    $("#fileIn").onchange = e => guard(() => addFiles([...e.target.files]));
+    renderAttachments();
     $("#askAll").oninput = e => G.chatText = e.target.value;
     $("#discussBtn").onclick = () => guard(async () => {
       const last = {};
@@ -335,7 +521,7 @@ function renderRequest() {
       <div class="row"><button class="btn small" id="bPreview">Preview items</button><span class="muted small" id="bCount">Each item's files go in batch-output, in a folder named for the item.</span></div>
     </fieldset>` : `<ul class="plain col" id="atts" style="margin-top:8px;gap:6px"></ul>`}
     <div class="row" style="margin-top:10px">
-      ${batch ? "" : `<label class="btn" for="fileIn">Attach files</label><input id="fileIn" type="file" multiple class="sr">`}
+      ${batch ? "" : `<label class="btn" for="fileIn">Attach files</label><input id="fileIn" type="file" multiple class="sr"><span class="muted small">${DROP_HINT}</span>`}
       <span class="muted small">Flow: ${esc(flowSummary(p.flow))}</span>
       <div class="grow"></div>
       <button class="btn primary" id="runBtn">${batch ? "Run batch" : "Run flow"}</button></div>`;
@@ -351,7 +537,7 @@ function renderRequest() {
       const r = await api(`/api/project/${G.pid}/batch_preview`, {source: batchSource()});
       $("#bCount").textContent = `${r.items.length} item${r.items.length === 1 ? "" : "s"}: ${r.items.slice(0, 8).map(i => i.name).join(", ")}${r.items.length > 8 ? ", ..." : ""}`; });
   } else {
-    $("#fileIn").onchange = e => guard(() => uploadFiles(e.target.files));
+    $("#fileIn").onchange = e => guard(() => addFiles([...e.target.files]));
     renderAttachments();
   }
 }
@@ -361,6 +547,7 @@ function batchSource() {
     {kind: "list", items: B.items.split("\n").map(x => x.trim()).filter(Boolean)};
 }
 async function startBatch() {
+  firstRunNotifyAsk();
   const p = proj(); const text = ($("#req")?.value || "").trim();
   if (!text) { toast("Write what the AIs should do for each item first."); $("#req")?.focus(); return; }
   const source = batchSource();
@@ -377,24 +564,80 @@ async function startBatch() {
 }
 function renderAttachments() {
   const ul = $("#atts"); if (!ul) return;
-  ul.innerHTML = G.uploads.map((u, i) => `<li class="row"><b>${esc(u.name)}</b><span class="muted small">${esc(u.scan.summary)}</span>
-    <button class="btn small" data-rm="${i}">Remove</button></li>`).join("");
+  ul.innerHTML = G.uploads.map((u, i) => `<li class="row">${u.preview ? `<img class="att-thumb" src="${u.preview}" alt="">` : ""}<b>${esc(u.name)}</b>
+    <span class="muted small">${esc(u.scan.summary)}</span>
+    <button class="btn small" data-rm="${i}" aria-label="Remove ${esc(u.name)}">Remove</button></li>`).join("");
   ul.querySelectorAll("[data-rm]").forEach(b => b.onclick = () => { G.uploads.splice(+b.dataset.rm, 1); renderAttachments(); });
 }
-async function uploadFiles(list) {
-  for (const f of list) {
-    const data = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result.split(",")[1]); r.onerror = rej; r.readAsDataURL(f); });
-    G.uploads.push(await api("/api/upload", {name: f.name, data}));
+const DROP_HINT = "You can also drag files here or paste a screenshot with Ctrl+V.";
+const MAX_FILES = 20, MAX_MB = 50;
+async function addFiles(list) {
+  if (!list.length) return;
+  const big = list.filter(f => f.size > MAX_MB * 1024 * 1024);
+  let ok = list.filter(f => f.size <= MAX_MB * 1024 * 1024);
+  if (ok.length > MAX_FILES) { toast(`Only the first ${MAX_FILES} files were added. Link the folder to give the AIs more.`); ok = ok.slice(0, MAX_FILES); }
+  if (big.length) toast(`Skipped ${big.map(f => f.name).join(", ")}: files over ${MAX_MB} MB are too big to attach. Link its folder instead.`, 9000);
+  for (const f of ok) {
+    const url = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
+    const up = await api("/api/upload", {name: f.name, data: url.split(",")[1]});
+    if ((f.type || "").startsWith("image/") && f.size < 8 * 1024 * 1024) up.preview = url;
+    G.uploads.push(up);
   }
   renderAttachments();
+  if (ok.length && active()) toast(`Attached ${ok.length === 1 ? ok[0].name : ok.length + " files"}. ${ok.length === 1 ? "It goes" : "They go"} with your next request.`);
+}
+function pastedName(f, i) {
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  const ext = ({"image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"})[f.type] || (f.name.split(".").pop() || "png");
+  return `pasted-image-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${i ? "-" + (i + 1) : ""}.${ext}`;
+}
+function setupDropAndPaste() {
+  const hasFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
+  const card = () => G.view === "workspace" ? $("#reqCard") : null;
+  let depth = 0;
+  const clear = () => { depth = 0; card()?.classList.remove("dropping"); };
+  window.addEventListener("dragenter", e => { if (!hasFiles(e)) return; depth++; card()?.classList.add("dropping"); }, true);
+  window.addEventListener("dragleave", e => { if (!hasFiles(e)) return; if (--depth <= 0) clear(); }, true);
+  window.addEventListener("dragover", e => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = card() ? "copy" : "none"; }, true);
+  window.addEventListener("drop", e => {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); clear();  // never let the browser open the file in place of the app
+    if (!card()) { toast("Open a project, then drop files into it."); return; }
+    // Read everything now: the browser empties the drop data once this handler returns.
+    const items = [...(e.dataTransfer.items || [])].filter(i => i.kind === "file");
+    const entries = items.map(i => (i.webkitGetAsEntry ? i.webkitGetAsEntry() : null));
+    const files = [...e.dataTransfer.files].filter((f, i) => !(entries[i] && entries[i].isDirectory));
+    const folders = entries.filter(en => en && en.isDirectory).map(en => en.name);
+    guard(() => handleDropped(files, folders));
+  }, true);
+  window.addEventListener("paste", e => {
+    if (!card()) return;
+    const files = [...(e.clipboardData?.files || [])];
+    if (!files.length) return;  // plain text pastes as usual
+    e.preventDefault();
+    const named = files.map((f, i) => (!f.name || /^image\.\w+$/i.test(f.name)) ? new File([f], pastedName(f, i), {type: f.type}) : f);
+    guard(() => handleDropped(named, []));
+  });
+}
+async function handleDropped(files, folders) {
+  if (folders.length) {
+    if (confirm(`Link the folder "${folders[0]}" to this project? The AIs can read it but are told never to change it.\n\nWindows will ask you to pick the folder once, because the browser can't see where it is saved.`)) await linkFolder();
+  }
+  if (!files.length) return;
+  if (proj().flow.mode !== "chat" && G.runMode === "batch" && !active()) {
+    toast("Batch runs take their files from a linked folder or a list. Switch to Run once to attach files."); return;
+  }
+  await addFiles(files);
 }
 function flowSummary(f) {
   if (f.mode === "discussion") return `Discussion, ${f.rounds} rounds, then ${label(f.builder)} builds`;
   if (f.mode === "draft_merge") return `Draft separately, ${label(f.merger)} merges, others sign off`;
   if (f.mode === "chat") return "Open chat";
+  if (f.mode === "team") return `Team: ${label(f.leader || proj().agents[0])} leads and combines, the others build parts at the same time`;
   return f.steps.map(s => `${label(s.agent)} ${G.st.roles[s.role] || s.role}`).join(", then ");
 }
 async function startRun() {
+  firstRunNotifyAsk();
   const p = proj(); const text = ($("#req")?.value || "").trim();
   if (!text) { toast("Write what the AIs should do first."); $("#req")?.focus(); return; }
   let decisions = {}, attachments = G.uploads.map(u => ({id: u.id, decision: "keep"})), always = null;
@@ -412,14 +655,22 @@ async function startRun() {
   renderRequest();
 }
 async function sendMessage(agent, text) {
-  text = (text || "").trim(); if (!text) return false;
+  text = (text || "").trim();
+  const ups = proj().flow.mode === "chat" ? G.uploads : [];
+  if (!text && ups.length) text = ups.length === 1 ? "Please take a look at the attached file." : "Please take a look at the attached files.";
+  if (!text) return false;
   return await guard(async () => {
-    let decisions = {};
+    let decisions = {}, attachments = ups.map(u => ({id: u.id, decision: "keep"})), always = null;
     if (proj().addons.privacy) {
       const {findings} = await api("/api/privacy/scan", {text});
-      if (findings.length) { const res = await privacyDialog(text, findings, []); if (!res) return false; decisions = res.decisions; }
+      const flagged = ups.filter(u => !u.scan.scannable || u.scan.findings.length);
+      if (findings.length || flagged.length) {
+        const res = await privacyDialog(text, findings, ups); if (!res) return false;
+        ({decisions} = res); if (res.attachments) attachments = res.attachments; if (res.always !== undefined) always = res.always;
+      }
     }
-    await api(`/api/project/${G.pid}/message`, {agent, text, decisions});
+    await api(`/api/project/${G.pid}/message`, {agent, text, decisions, attachments, always_replace_names: always});
+    if (ups.length) { G.uploads = []; renderAttachments(); }
     return true;
   });
 }
@@ -457,6 +708,7 @@ function renderRunArea() {
     if (r.usage && Object.keys(r.usage).length && !active()) html += `<p class="muted small" style="margin:0">This run used about: ${usageLine(r.usage)}</p>`;
     const notes = (r.notes || []).slice(-3);
     if (notes.length && active()) html += `<ul class="plain col small muted" style="gap:2px">${notes.map(n => `<li>${esc(n.text)}</li>`).join("")}</ul>`;
+    if (r.team && r.team.length) html += taskBoard(r);
     if (r.status === "done" && r.checks) html += `<div class="card"><h3>What the app checked</h3><ul class="plain col" style="gap:4px">${r.checks.results.map(c =>
       `<li><span class="pill ${c.status === "pass" ? "ok" : c.status === "fail" ? "bad" : ""}">${c.status}</span> ${esc(c.check)} <span class="muted small">${esc(c.detail)}</span></li>`).join("")}</ul></div>`;
   }
@@ -469,7 +721,18 @@ function renderRunArea() {
   $("#bResume")?.addEventListener("click", () => guard(async () => { G.ps.batch = await api(`/api/project/${G.pid}/batch_resume`, {batch_id: b.id}); renderRunArea(); }));
   bindPending(area);
   renderTop();
+  drawLinks();
   if (!active()) { const rc = $("#reqCard"); if (rc && !$("#req") && p.flow.mode !== "chat") renderRequest(); }
+}
+const TASK_STATE = {waiting: ["Waiting", ""], working: ["Working", "work"], done: ["Done", "ok"], failed: ["Failed", "bad"], skipped: ["Skipped", "warn"]};
+function taskBoard(r) {
+  const done = r.team.filter(t => t.status === "done").length;
+  return `<section class="card col" aria-label="Team tasks"><div class="row"><h3 style="margin:0">Team tasks</h3><span class="muted small">${done} of ${r.team.length} done</span></div>
+    <ol class="plain taskboard">${r.team.map(t => { const [txt, cls] = TASK_STATE[t.status] || [t.status, ""];
+      return `<li class="task" style="border-left-color:${color(t.agent)}"><div class="row" style="gap:8px"><b>${t.n}. ${esc(t.title)}</b><span class="grow"></span><span class="pill ${cls}">${txt}</span></div>
+        <span class="small"><b style="color:${color(t.agent)}">${esc(label(t.agent))}</b> <span class="muted">${esc((t.detail || "").slice(0, 140))}</span></span>
+        ${t.notes ? `<span class="small" style="color:var(--warn)">Sent back: ${esc(t.notes.slice(0, 140))}</span>` : ""}
+        <span class="muted small">Folder: ${esc(t.folder)}</span></li>`; }).join("")}</ol></section>`;
 }
 function usageLine(u) {
   const parts = Object.entries(u || {}).map(([a, x]) => `${label(a)} ${x.live ? "" : "~"}${x.pct}%`);
@@ -482,6 +745,8 @@ function sumUsage(list) {
   return out;
 }
 function flowStrip(p, r) {
+  // Show the run's own flow while it runs; once it's over, show the project's flow if it has been changed since.
+  if (r && !active() && JSON.stringify(r.flow) !== JSON.stringify(p.flow)) r = null;
   const f = (r && r.flow) || p.flow;
   let items;
   if (f.mode === "relay") {
@@ -493,10 +758,13 @@ function flowStrip(p, r) {
       const who = (r && r.handoffs && r.handoffs[s.agent]) || s.agent;
       return `<span class="step ${now ? "now" : ""}"><b style="color:${color(who)}">${esc(label(who))}</b> ${esc(G.st.roles[s.role] || s.role)}${s.lighter ? " (lighter)" : ""} ${state ? `<span class="pill ${state === "Done" ? "ok" : state === "Working" ? "work" : ""}">${state}</span>` : ""}</span>`;
     }).join(icon.arrow);
+  } else if (f.mode === "team") {
+    const lead = f.leader || p.agents[0];
+    items = `<span class="step"><b style="color:${color(lead)}">${esc(label(lead))}</b> leads</span>${icon.arrow}<span class="step">The team builds parts at the same time</span>${icon.arrow}<span class="step"><b style="color:${color(lead)}">${esc(label(lead))}</b> combines</span>`;
   } else items = `<span class="step">${esc(flowSummary(f))}</span>`;
   const tries = r && active() ? Object.entries(r.tries || {}).map(([k, v]) => `Step ${+k + 1}: ${v} sent back`).join(", ") : "";
-  return `<section class="card flowstrip" aria-label="Flow"><b>${{relay: "Relay", discussion: "Discussion", draft_merge: "Draft and merge"}[f.mode] || f.mode}</b>${items}
-    <span class="grow"></span><span class="muted small">Stops when the checker approves or after ${f.max_tries} tries${tries ? ". " + esc(tries) : ""}</span>
+  return `<section class="card flowstrip" aria-label="Flow"><b>${{relay: "Relay", discussion: "Discussion", draft_merge: "Draft and merge", team: "Team"}[f.mode] || f.mode}</b>${items}
+    <span class="grow"></span><span class="muted small">${f.mode === "team" ? `Stops when the leader accepts every part or after ${f.max_tries} rounds of redos` : `Stops when the checker approves or after ${f.max_tries} tries`}${tries ? ". " + esc(tries) : ""}</span>
     <button class="btn small" data-go="flow">Edit flow</button></section>`;
 }
 function pendingCard(item) {
@@ -525,6 +793,7 @@ function renderPanel(agent, header = true) {
     const keepScroll = oldTx ? {top: oldTx.scrollTop, bottom: oldTx.scrollHeight - oldTx.scrollTop - oldTx.clientHeight < 60} : null;
     const pill = working ? ["Working", "work"] : paused ? ["Paused", "warn"] : (r && r.status === "done" ? ["Done", "ok"] : ["Idle", ""]);
     el.innerHTML = `<div class="ph"><div class="t"><span class="dot" style="background:${color(agent)}" aria-hidden="true"></span>
+        ${layout() === "canvas" ? `<button class="btn icon small move" data-move="${agent}" aria-label="Move ${esc(label(agent))} card" aria-describedby="boardHelp" title="Move: arrow keys, or drag the title">${icon.move}</button>` : ""}
         <h2>${esc(label(agent))}</h2><span class="muted small">${esc(cur)}</span><span class="grow"></span><span class="pill ${pill[1]}">${pill[0]}</span></div>
       <div class="row" style="gap:8px">
         <span class="muted small">Best available model</span>
@@ -532,7 +801,7 @@ function renderPanel(agent, header = true) {
         <label class="row" style="gap:6px"><input type="checkbox" data-lighter ${panel.lighter ? "checked" : ""}> Lighter model</label>
         <button class="btn small" data-clear title="Clear this panel">Clear</button>
       </div></div>
-      <div class="tx" aria-live="polite"></div>
+      <div class="tx" role="log" aria-live="off" tabindex="0" aria-label="${esc(label(agent))} messages"></div>
       <div class="pending"></div>
       <div class="pf"><label class="sr" for="msg-${agent}">Message ${esc(label(agent))}</label>
         <input id="msg-${agent}" type="text" placeholder="Message ${esc(label(agent))}${working ? " while it works" : ""}">
@@ -679,7 +948,7 @@ function viewFlow() {
   $("#main").innerHTML = `<div class="row"><h2 style="margin:0;font-size:18px">Flow builder</h2><span class="muted">${esc(p.name)}</span><div class="grow"></div>
       <button class="btn" id="fbPreset">Save as preset</button><button class="btn primary" id="fbSave">Use this flow</button></div>
     <div class="files"><div class="col" style="flex:999 1 560px;min-width:0">
-      <div class="grid2" role="radiogroup" aria-label="How the AIs work together">${[["relay", "Relay (default)", "One AI at a time. A check step approves or sends work back."], ["discussion", "Discussion", "The AIs talk in one shared thread, then one builds and another checks."], ["draft_merge", "Draft and merge", "Each AI drafts on its own, one merges, the others sign off."], ["chat", "Open chat", "No flow. You talk to the AIs directly."]].map(([v, t, d]) =>
+      <div class="grid2" role="radiogroup" aria-label="How the AIs work together">${[["relay", "Relay (default)", "One AI at a time. A check step approves or sends work back."], ["discussion", "Discussion", "The AIs talk in one shared thread, then one builds and another checks."], ["draft_merge", "Draft and merge", "Each AI drafts on its own, one merges, the others sign off."], ["team", "Team", "A leader splits a big job into tasks, the others work on them at the same time, then the leader combines them."], ["chat", "Open chat", "No flow. You talk to the AIs directly."]].map(([v, t, d]) =>
         `<label class="card row" style="align-items:flex-start;gap:10px;${f.mode === v ? "border:2px solid var(--accent)" : ""}"><input type="radio" name="mode" value="${v}" ${f.mode === v ? "checked" : ""}><span><b>${t}</b><br><span class="muted">${d}</span></span></label>`).join("")}</div>
       ${f.mode === "relay" ? f.steps.map((s, i) => `<section class="card row" aria-label="Step ${i + 1}">
           <span class="pill" style="font-size:14px">${i + 1}</span>
@@ -693,6 +962,8 @@ function viewFlow() {
       ${f.mode === "discussion" ? `<section class="card row"><label class="row">Rounds ${sel([[1, "1"], [2, "2"], [3, "3"], [4, "4"], [5, "5"]], +f.rounds, 'id="fbRounds"')}</label>
           <label class="row">Builds the result ${sel(A, f.builder, 'id="fbBuilder"')}</label></section>` : ""}
       ${f.mode === "draft_merge" ? `<section class="card row"><label class="row">Merges the drafts ${sel(A, f.merger, 'id="fbMerger"')}</label></section>` : ""}
+      ${f.mode === "team" ? `<section class="card col"><label class="row">Team leader ${sel(A, f.leader || agents[0], 'id="fbLeader"')}</label>
+          <p class="muted small" style="margin:0">The leader splits the job into 2 to 8 tasks and gives each one to the best AI for it. Each task gets its own folder under team/, so the AIs never write over each other. The leader then checks the parts, sends any back to be redone, and combines them.</p></section>` : ""}
     </div>
     <aside class="col" style="flex:1 1 320px">
       <section class="card col"><h2>When does the run stop?</h2>
@@ -711,11 +982,13 @@ function viewFlow() {
   $("#fbRounds")?.addEventListener("change", e => f.rounds = +e.target.value);
   $("#fbBuilder")?.addEventListener("change", e => f.builder = e.target.value);
   $("#fbMerger")?.addEventListener("change", e => f.merger = e.target.value);
+  $("#fbLeader")?.addEventListener("change", e => f.leader = e.target.value);
   $("#fbTries").onchange = e => f.max_tries = +e.target.value;
   document.querySelectorAll("[data-preset]").forEach(b => b.onclick = () => {
     const pf = JSON.parse(JSON.stringify(presets[b.dataset.preset]));
     pf.steps = (pf.steps || []).map(s => agents.includes(s.agent) ? s : Object.assign(s, {agent: agents[0]}));
     if (!agents.includes(pf.builder)) pf.builder = agents[0]; if (!agents.includes(pf.merger)) pf.merger = agents[0];
+    if (pf.mode === "team" && !agents.includes(pf.leader)) pf.leader = agents[0];
     G.flow = pf; rerender(); toast(`Loaded preset: ${b.dataset.preset}. Press "Use this flow" to keep it.`); });
   $("#fbSave").onclick = () => guard(async () => {
     if (f.mode === "relay" && f.steps[0] && G.st.check_roles.includes(f.steps[0].role)) { toast("The first step can't be a check. There's nothing to check yet."); return; }
@@ -810,7 +1083,7 @@ function viewFiles() {
 
 // ------------------------------------------------------------------ settings
 function viewSettings() {
-  const s = G.st.settings; const gm = s.gmail || {};
+  const s = G.st.settings; const nt = s.notifications || {};
   const cp = s.agents.copilot || {};
   $("#main").innerHTML = `<h2 style="margin:0;font-size:18px">Settings</h2>
     <section class="card col"><h2>Version and updates</h2>
@@ -826,16 +1099,19 @@ function viewSettings() {
     <section class="card col"><h2>Check the AIs</h2>
       <div class="row"><button class="btn" id="sTest">Check installs</button><button class="btn" id="sPing">Check sign-ins (uses a tiny bit of usage)</button></div>
       <div id="sTestOut">${G.selftest ? selftestTable(G.selftest) : ""}</div></section>
-    <section class="card col"><h2>Gmail notice</h2>
-      <p class="muted small" style="margin:0">Sends you an email when a run finishes. Uses a Gmail app password (Google Account, Security, App passwords). Saved only on this computer.</p>
-      <div class="grid2"><label class="col">Gmail address<input type="text" id="gAddr" value="${esc(gm.address)}"></label>
-      <label class="col">App password ${gm.has_password ? "(saved, leave blank to keep)" : ""}<input type="password" id="gPass" autocomplete="off"></label>
-      <label class="col">Send notices to (blank means the same address)<input type="text" id="gTo" value="${esc(gm.send_to)}"></label></div>
-      <div><button class="btn" id="gSave">Save Gmail settings</button></div></section>
+    <section class="card col" aria-labelledby="ntHead"><h2 id="ntHead">Windows notifications</h2>
+      <p class="muted small" style="margin:0">A Windows notification pops up when you're in another window. Clicking it brings you back to the project.</p>
+      <label class="row" style="gap:8px"><input type="checkbox" id="ntDone" ${nt.finished !== false ? "checked" : ""}> When a run or batch finishes</label>
+      <label class="row" style="gap:8px"><input type="checkbox" id="ntNeeds" ${nt.needs_you !== false ? "checked" : ""}> When an AI needs you (a choice, an approval or a plan to OK)</label>
+      <p class="small" style="margin:0" id="ntState">${notifyStateText()}</p>
+      <div class="row">${notifyPerm() === "default" ? '<button class="btn primary" id="ntAllow">Allow notifications</button>' : ""}<button class="btn" id="ntTest">Send a test notification</button></div></section>
     <section class="card col"><h2>Defaults</h2>
       <label class="row">Default thinking level <select id="sThink">${THINK.map(t => `<option ${s.thinking === t ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <label class="row">Stop a single AI turn after <input type="number" id="sTimeout" min="5" max="240" value="${s.turn_timeout_minutes}" style="width:80px"> minutes</label>
       <label class="col">New projects go in<input type="text" id="sDir" value="${esc(s.projects_dir)}"></label>
+      <label class="row">Open AI Workspace in <select id="sBrowser">${[["auto", "Chrome if installed, otherwise Edge"], ["chrome", "Chrome"], ["edge", "Microsoft Edge"], ["default", "My default browser, as a tab"]]
+        .map(([v, t]) => `<option value="${v}" ${(s.window_browser || "auto") === v ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <p class="muted small" style="margin:0">The window uses its own private browser profile that is never signed in to any account. A change takes effect the next time AI Workspace opens.</p>
       <div><button class="btn" id="sSave">Save defaults</button></div></section>
     <details class="card"><summary><b>Advanced: how each AI is started</b></summary><div class="col" style="margin-top:10px">
       ${G.st.agent_order.map(a => { const c = s.agents[a]; return `<div class="row"><b style="width:110px;color:${color(a)}">${esc(c.label)}</b>
@@ -856,8 +1132,15 @@ function viewSettings() {
   $("#cpSign").onclick = () => guard(async () => { await api("/api/agent/signin", {agent: "copilot"}); toast("A sign-in window opened. Follow the steps there."); });
   $("#sTest").onclick = () => runSelftest(false);
   $("#sPing").onclick = () => runSelftest(true);
-  $("#gSave").onclick = () => saveS({gmail: {address: $("#gAddr").value.trim(), app_password: $("#gPass").value.trim(), send_to: $("#gTo").value.trim()}}, "Gmail settings saved.");
-  $("#sSave").onclick = () => saveS({thinking: $("#sThink").value, turn_timeout_minutes: +$("#sTimeout").value, projects_dir: $("#sDir").value.trim()});
+  const saveNt = () => saveS({notifications: {finished: $("#ntDone").checked, needs_you: $("#ntNeeds").checked}}, "Notification settings saved.");
+  $("#ntDone").onchange = saveNt; $("#ntNeeds").onchange = saveNt;
+  $("#ntAllow")?.addEventListener("click", () => guard(async () => { await askNotifyPermission(); render(); }));
+  $("#ntTest").onclick = () => guard(async () => {
+    if (notifyPerm() === "default") await askNotifyPermission();
+    if (notifyPerm() !== "granted") { toast(notifyStateText()); render(); return; }
+    notify("AI Workspace", "Notifications are working. You'll see these when a run finishes or an AI needs you.", null, true);
+    toast("Test notification sent. Look at the bottom right of your screen."); });
+  $("#sSave").onclick = () => saveS({thinking: $("#sThink").value, turn_timeout_minutes: +$("#sTimeout").value, projects_dir: $("#sDir").value.trim(), window_browser: $("#sBrowser").value});
   $("#sAgents").onclick = () => { const agents = {};
     G.st.agent_order.forEach(a => { const c = {command: document.querySelector(`[data-cmd=${a}]`).value.trim()};
       const args = document.querySelector(`[data-args=${a}]`); if (args) c.args = args.value.trim() ? args.value.trim().split(/\s+/) : [];

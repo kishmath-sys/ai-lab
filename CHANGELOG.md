@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.3
+
+- Canvas layout: movable AI cards with arrows that follow the flow, keyboard moving, saved per project
+- Team mode and a Team project template: a leader splits the job, the team works at the same time, the leader combines
+- Windows notifications when a run or batch finishes or an AI needs you
+- Gmail notice removed, and any saved Gmail app password deleted from settings
+- Accessibility pass: WCAG 2.1 AA scan clean on every view, skip link, screen reader announcements, keyboard scrollable transcripts, high contrast support
+- After a run, the flow strip shows the project's current flow
+
+## 1.2
+
+- Drag and drop files or images onto the request box to attach them
+- Paste a screenshot with Ctrl+V to attach it
+- Drop a folder to link it to the project
+- Open chat can now take attachments: they go with your next message
+- Image previews in the attachment list, and the privacy check reminds you to look over images, since it can't read them
+- The window now opens in Chrome when it is installed, and Edge otherwise
+- New setting: choose Chrome, Edge or your default browser (Settings, Defaults)
+- The window's browser profile has sync turned off and is never signed in to an account
+- Installer is safe to run from its own folder, and mentions `python install.py` when `py` is missing
+
 ## 1.1
 
 - Batch runs: one run for each file in a linked folder or each line of a list

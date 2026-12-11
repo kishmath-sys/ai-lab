@@ -21,7 +21,7 @@ CHECK_ROLES = {"check", "review", "test", "sign_off"}
 ROLE_LABELS = {
     "research": "Research", "plan": "Plan", "build": "Build", "write": "Write", "fix": "Fix", "check": "Check",
     "test": "Run and test", "review": "Review", "draft": "Draft", "merge": "Merge", "discuss": "Discuss",
-    "sign_off": "Sign off",
+    "sign_off": "Sign off", "team_plan": "Lead and split", "team_task": "Team task", "team_combine": "Combine",
 }
 
 ADDONS = {
@@ -29,13 +29,12 @@ ADDONS = {
     "word_copy": "Word copy",
     "privacy": "Privacy check",
     "undo": "Undo points",
-    "gmail": "Gmail notice",
     "lighter_drafts": "Lighter model drafts",
 }
 
 
 def _addons(**on):
-    base = {"accessibility": False, "word_copy": False, "privacy": True, "undo": True, "gmail": False,
+    base = {"accessibility": False, "word_copy": False, "privacy": True, "undo": True,
             "lighter_drafts": False}
     base.update(on)
     return base
@@ -52,7 +51,7 @@ TEMPLATES = {
     "course_materials": {
         "label": "Course materials", "desc": "Research, build, check. Word copy and interactive HTML.",
         "flow": _flow("relay", [("codex", "research"), ("claude", "build"), ("antigravity", "check")]),
-        "addons": _addons(accessibility=True, word_copy=True, gmail=True),
+        "addons": _addons(accessibility=True, word_copy=True),
         "checks": ["files_changed", "html_scan"],
         "hint": "Make one complete, self-contained, accessible interactive HTML page (WCAG 2.1 AA: real headings, "
                 "labels, alt text, keyboard access, good contrast) plus anything else the request asks for.",
@@ -71,6 +70,14 @@ TEMPLATES = {
         "checks": ["files_changed", "tests_auto", "tamper"],
         "hint": "Write working code in the project folder. Add simple tests where they make sense, and run the "
                 "code to be sure it works before you finish.",
+    },
+    "team": {
+        "label": "Team project", "desc": "A leader AI splits a big job, the others build the parts at the same time, "
+                                         "then the leader combines them.",
+        "flow": _flow("team", [], leader="claude"),
+        "addons": _addons(),
+        "checks": ["files_changed"],
+        "hint": "Make complete, working files. Keep each part consistent with the others.",
     },
     "open_chat": {
         "label": "Open chat", "desc": "Ask two or more AIs the same thing and compare, or let them discuss.",
