@@ -68,6 +68,7 @@ function renderUpdateBanner() {
   let el = $("#updBanner");
   if (!G.update) { if (el) el.remove(); return; }
   if (!el) { el = document.createElement("div"); el.id = "updBanner"; el.className = "banner ok"; el.style.margin = "12px 16px 0";
+    el.setAttribute("role", "region"); el.setAttribute("aria-label", "Update available");
     $("#app").insertBefore(el, $(".body")); }
   el.innerHTML = `<b>AI Workspace ${esc(G.update.version)} is ready to install.</b><span class="muted">Found ${esc(G.update.name)} in your Downloads.</span>
     <div class="grow"></div><button class="btn primary small" id="updGo">Install update</button>`;

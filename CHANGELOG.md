@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3
+
+- Canvas layout: movable AI cards with arrows that follow the flow, keyboard moving, saved per project
+- Team mode and a Team project template: a leader splits the job, the team works at the same time, the leader combines
+- Windows notifications when a run or batch finishes or an AI needs you
+- Gmail notice removed, and any saved Gmail app password deleted from settings
+- Accessibility pass: WCAG 2.1 AA scan clean on every view, skip link, screen reader announcements, keyboard scrollable transcripts, high contrast support
+- After a run, the flow strip shows the project's current flow
+
 ## 1.2
 
 - Drag and drop files or images onto the request box to attach them

@@ -27,17 +27,20 @@ It works for almost anything: course materials, research reports, coding project
 
 | | |
 |---|---|
-| **Side-by-side panels** | Claude Code, Codex and Antigravity, plus GitHub Copilot as an optional fourth AI |
-| **Flows you choose** | Relay (research, build, check), discussion, draft and merge, or open chat. Rearrange steps in the flow builder |
+| **Panels or canvas** | Claude Code, Codex and Antigravity (plus optional GitHub Copilot) side by side, or as movable cards on a canvas with arrows showing how work flows |
+| **Flows you choose** | Relay (research, build, check), discussion, draft and merge, team, or open chat. Rearrange steps in the flow builder |
+| **Team mode** | A leader AI splits a big job into tasks, the others work on them at the same time, and the leader combines the parts |
 | **They check each other** | The checker can send work back. The app also runs its own checks (files made, accessibility scan, tests) and keeps the proof |
-| **Templates** | Course materials, research, vibe coding, open chat, email drafting, course site content (D2L Brightspace, Canvas, Moodle, Blackboard), blank |
+| **Templates** | Course materials, research, vibe coding, team project, open chat, email drafting, course site content (D2L Brightspace, Canvas, Moodle, Blackboard), blank |
 | **Privacy check** | Before every prompt, finds names near grades, emails, phone numbers and ID numbers so you can remove or replace them. Runs only on your computer |
 | **Drag and drop** | Drop files or images onto the request box, paste a screenshot with Ctrl+V, or drop a folder to link it |
 | **Batch runs** | One run for each file in a folder or each line of a list, each saved in its own folder |
 | **Linked folders and notes** | Give a project read-only access to a folder, and standing instructions every AI follows |
 | **Usage awareness** | Usage left for each AI, usage per run, a lighter-model switch, and automatic handoff to a backup AI when one runs low |
 | **Undo points** | A snapshot before every run, so you can roll back with one click |
-| **Extras** | Word copies of HTML files, a Gmail notice when a run finishes, email drafts that open in Outlook unsent |
+| **Windows notifications** | A pop-up when a run finishes or an AI needs you, so you can work in other windows |
+| **Accessible** | Checked against WCAG 2.1 AA on every screen: keyboard use throughout, screen reader announcements, high contrast mode |
+| **Extras** | Word copies of HTML files and email drafts that open in Outlook unsent |
 | **Practice mode** | Stand-in AIs let you learn the app without spending any usage |
 | **One-click updates** | Download a newer release and press Install update |
 
@@ -124,7 +127,7 @@ Because those official tools sign in with your own subscriptions, there are no A
 - **Privacy check.** Every prompt and attachment is scanned on your computer before it is sent. It is a pattern check, not a guarantee, so read what it shows you.
 - **The AIs stay in the project folder.** Choose *On their own*, *Ask me first* or *Plan only* for each project, and roll back any run with an undo point.
 - **Linked folders are read only.** Codex, Antigravity and Copilot are blocked from changing them. Claude Code is told not to change them, so link copies of anything important.
-- **Your settings stay local** in `%APPDATA%\AI Workspace`, including a Gmail app password if you set up the Gmail notice.
+- **Your settings stay local** in `%APPDATA%\AI Workspace`. No passwords or keys are stored.
 
 ## Status
 
