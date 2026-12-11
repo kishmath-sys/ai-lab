@@ -142,6 +142,8 @@ function onEvent(ev) {
   switch (ev.type) {
     case "agent":
       if (!mine) return;
+      if (ev.kind === "turn_end") announce(`${label(ev.agent)} finished its turn. Its messages are in its ${layout() === "canvas" ? "card" : "panel"}.`);
+      if (ev.kind === "turn_start" && ev.label) announce(`${label(ev.agent)} started: ${ev.label}.`);
       addToTranscript(ev.agent, ev.kind, ev);
       if (G.view === "workspace") schedulePanel(ev.agent);
       break;
@@ -158,6 +160,7 @@ function onEvent(ev) {
       if (!mine) return;
       G.ps.pending = (G.ps.pending || []).filter(p => p.id !== ev.item.id).concat([ev.item]);
       if (G.view !== "workspace") toast(`${label(ev.item.agent)} needs you: ${ev.item.title}`);
+      else announce(`${label(ev.item.agent)} needs you: ${ev.item.title}. The choices are in its ${layout() === "canvas" ? "card" : "panel"}.`);
       rerenderWorkspaceBits(ev.item.agent);
       break;
     case "pending_done":
@@ -275,10 +278,21 @@ function renderSide() {
     await loadProject(b.dataset.pid); G.view = "workspace"; render();
   })));
 }
+const VIEW_NAMES = {workspace: "Workspace", new: "New project", flow: "Flow builder", files: "Files and undo points", usage: "Usage and backups", settings: "Settings"};
 function renderMain() {
   const views = {workspace: viewWorkspace, new: viewNew, flow: viewFlow, files: viewFiles, usage: viewUsage, settings: viewSettings};
   if (!G.pid && !["new", "settings"].includes(G.view)) G.view = "new";
   (views[G.view] || viewWorkspace)();
+  const pn = G.ps && G.view !== "new" && G.view !== "settings" ? proj().name + " - " : "";
+  document.title = `${VIEW_NAMES[G.view] || "Workspace"} - ${pn}AI Workspace`;
+}
+// Screen reader announcements for things that happen while you're elsewhere on the page.
+let announceTimer = null;
+function announce(text) {
+  const el = $("#announce"); if (!el) return;
+  text = text.replace(/([.?!])\./g, "$1");
+  el.textContent = ""; clearTimeout(announceTimer);
+  announceTimer = setTimeout(() => { el.textContent = text; }, 60);
 }
 async function control(action, agent) { await guard(() => api(`/api/project/${G.pid}/control`, {action, agent})); }
 
@@ -786,7 +800,7 @@ function renderPanel(agent, header = true) {
         <label class="row" style="gap:6px"><input type="checkbox" data-lighter ${panel.lighter ? "checked" : ""}> Lighter model</label>
         <button class="btn small" data-clear title="Clear this panel">Clear</button>
       </div></div>
-      <div class="tx" aria-live="polite"></div>
+      <div class="tx" role="log" aria-live="off" tabindex="0" aria-label="${esc(label(agent))} messages"></div>
       <div class="pending"></div>
       <div class="pf"><label class="sr" for="msg-${agent}">Message ${esc(label(agent))}</label>
         <input id="msg-${agent}" type="text" placeholder="Message ${esc(label(agent))}${working ? " while it works" : ""}">

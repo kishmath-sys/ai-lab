@@ -124,3 +124,21 @@ table.simple{border-collapse:collapse;width:100%}table.simple th,table.simple td
 .board .panel.dragging{box-shadow:0 10px 28px rgba(16,24,40,.22);z-index:5}
 .board .panel.dragging .ph .t{cursor:grabbing}
 .btn.icon.move{min-width:36px;min-height:36px;cursor:move}
+
+/* accessibility */
+.skip{position:absolute;left:12px;top:-60px;z-index:100;background:var(--text);color:#fff;padding:10px 14px;border-radius:8px;font-weight:600}
+.skip:focus{top:12px}
+input[type=checkbox],input[type=radio]{width:22px;height:22px;flex:0 0 auto;accent-color:var(--accent)}
+label.btn:has(+ input.sr:focus-visible){outline:3px solid #2563EB;outline-offset:2px}
+.panel .tx:focus-visible{outline-offset:-3px}
+@media (prefers-reduced-motion: reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+@media (forced-colors: active){
+  .pill,.chip,.btn,.seg,.card,.panel,.task,.cardq{border:1px solid CanvasText}
+  .btn.primary,.seg button[aria-pressed=true]{forced-color-adjust:none;background:Highlight;color:HighlightText}
+  .board .links line{stroke:CanvasText}.board .links line.live{stroke:Highlight}
+  .board .links .lbl rect{fill:Canvas;stroke:CanvasText}.board .links .lbl text{fill:CanvasText}
+  #reqCard.dropping{outline-color:Highlight}
+  :focus-visible{outline:3px solid Highlight}
+  .toast>div{border:2px solid CanvasText;background:Canvas;color:CanvasText}
+}
+summary{padding:4px 0;min-height:28px;cursor:pointer}
