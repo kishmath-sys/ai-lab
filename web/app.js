@@ -40,6 +40,7 @@ const icon = {
   pause: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 5v14M15 5v14"/></svg>',
   play: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M7 5l12 7-12 7z"/></svg>',
   stop: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>',
+  move: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg>',
   arrow: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#57606A" stroke-width="2" stroke-linecap="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
   gear: '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>'
 };
@@ -239,10 +240,10 @@ function renderTop() {
   $("#top").innerHTML = `
     <div class="logo"><div class="mark" aria-hidden="true">AW</div><h1>AI Workspace</h1></div>
     ${projSel}
-    <div class="seg" role="group" aria-label="Layout">
-      <button aria-pressed="true">Panels</button>
-      <button disabled title="Free-form canvas layout is coming in a later version">Canvas (soon)</button>
-    </div>
+    ${G.ps ? `<div class="seg" role="group" aria-label="Layout">
+      <button data-layout="panels" aria-pressed="${layout() === "panels"}">Panels</button>
+      <button data-layout="canvas" aria-pressed="${layout() === "canvas"}">Canvas</button>
+    </div>` : ""}
     <span id="conn" class="muted small" aria-live="polite"></span>
     <div class="grow"></div>
     <div class="row chips" style="gap:8px" aria-label="Usage left">${chips}</div>
@@ -252,6 +253,12 @@ function renderTop() {
   $("#pauseAll")?.addEventListener("click", () => control("pause_all"));
   $("#resumeAll")?.addEventListener("click", () => control("resume_all"));
   $("#stopAll")?.addEventListener("click", () => control("stop_all"));
+  document.querySelectorAll("#top [data-layout]").forEach(b => b.onclick = () => guard(async () => {
+    if (layout() === b.dataset.layout) return;
+    G.ps.project = await api(`/api/project/${G.pid}/update`, {layout: b.dataset.layout});
+    G.view = "workspace"; render();
+    const live = $("#boardLive") || $("#conn"); if (live) live.textContent = b.dataset.layout === "canvas" ? "Canvas layout on." : "Panels layout on.";
+  }));
   bindGo($("#top"));
 }
 function bindGo(root) { root.querySelectorAll("[data-go]").forEach(b => b.addEventListener("click", () => go(b.dataset.go))); }
@@ -290,10 +297,124 @@ function viewWorkspace() {
     <div class="row small" id="ctxRow"></div>
     <section class="card" id="reqCard" aria-label="${chat ? "Ask the AIs" : "Request"}"></section>
     <div id="runArea" class="col"></div>
-    <div class="panels" id="panels">${p.agents.map(a => `<section class="panel" id="panel-${a}" aria-label="${esc(label(a))} panel"></section>`).join("")}</div>`;
+    ${layout() === "canvas" ? `<div class="board-tools row"><span class="muted small" id="boardHelp">Drag a card by its title to move it, or focus its Move button and use the arrow keys. Drag the bottom-right corner to resize.</span>
+        <div class="grow"></div><span class="sr" aria-live="polite" id="boardLive"></span><button class="btn small" id="boardReset">Tidy up the cards</button></div>
+      <div class="board-wrap" role="region" aria-label="Canvas" tabindex="-1"><div class="board" id="panels">
+        <svg class="links" id="links" aria-hidden="true"></svg>
+        ${p.agents.map(a => `<section class="panel" id="panel-${a}" aria-label="${esc(label(a))} card"></section>`).join("")}
+        <p class="sr" id="linkText"></p></div></div>` :
+      `<div class="panels" id="panels">${p.agents.map(a => `<section class="panel" id="panel-${a}" aria-label="${esc(label(a))} panel"></section>`).join("")}</div>`}`;
   $("#openFolder").onclick = () => guard(() => api(`/api/project/${G.pid}/open`, {}));
   renderContext(); renderRequest(); renderRunArea();
   for (const a of p.agents) renderPanel(a, true);
+  if (layout() === "canvas") setupBoard();
+}
+
+// ------------------------------------------------------------------ canvas layout
+const CARD_W = 380, CARD_H = 470, GAP = 110;
+const layout = () => (G.ps && proj().layout === "canvas") ? "canvas" : "panels";
+function defaultSpots(p) {
+  const out = {};
+  if (p.flow.mode === "team") {
+    const lead = p.agents.includes(p.flow.leader) ? p.flow.leader : p.agents[0];
+    const others = p.agents.filter(a => a !== lead);
+    const rowW = others.length * (CARD_W + GAP) - GAP;
+    out[lead] = {x: Math.max(20, 20 + rowW / 2 - CARD_W / 2), y: 20};
+    others.forEach((a, i) => out[a] = {x: 20 + i * (CARD_W + GAP), y: 20 + CARD_H + GAP});
+    return out;
+  }
+  const order = p.flow.mode === "relay" ? [...new Set(p.flow.steps.map(s => s.agent).concat(p.agents))].filter(a => p.agents.includes(a)) : p.agents;
+  order.forEach((a, i) => out[a] = {x: 20 + i * (CARD_W + GAP), y: 20});
+  return out;
+}
+function cardSpot(a) {
+  const p = proj(); const saved = (p.canvas || {})[a]; const d = defaultSpots(p)[a] || {x: 20, y: 20};
+  return Object.assign({x: d.x, y: d.y, w: CARD_W, h: CARD_H}, saved || {});
+}
+function placeCards() {
+  const board = $("#panels.board"); if (!board) return;
+  let maxX = 0, maxY = 0;
+  for (const a of proj().agents) {
+    const el = $(`#panel-${a}`), s = cardSpot(a); if (!el) continue;
+    Object.assign(el.style, {left: s.x + "px", top: s.y + "px", width: s.w + "px", height: s.h + "px"});
+    maxX = Math.max(maxX, s.x + s.w); maxY = Math.max(maxY, s.y + s.h);
+  }
+  board.style.width = Math.max(maxX + 260, board.parentElement.clientWidth - 2) + "px";
+  board.style.height = Math.max(maxY + 160, 560) + "px";
+  drawLinks();
+}
+function flowLinks(p) {
+  const f = p.flow, A = p.agents, out = [];
+  if (f.mode === "relay") f.steps.forEach((s, i) => { const prev = f.steps[i - 1];
+    if (prev && prev.agent !== s.agent && A.includes(prev.agent) && A.includes(s.agent)) out.push({from: prev.agent, to: s.agent, text: G.st.roles[s.role] || s.role}); });
+  else if (f.mode === "draft_merge") { const m = A.includes(f.merger) ? f.merger : A[0]; A.filter(a => a !== m).forEach(a => out.push({from: a, to: m, text: "Draft"})); }
+  else if (f.mode === "team") { const l = A.includes(f.leader) ? f.leader : A[0]; A.filter(a => a !== l).forEach(a => out.push({from: l, to: a, text: "Tasks", two: true})); }
+  else if (f.mode === "discussion") A.forEach((a, i) => A.slice(i + 1).forEach(b => out.push({from: a, to: b, text: "", two: true})));
+  return out;
+}
+function edgePoint(r, toward) {  // where the line from the card's center toward a point leaves the card
+  const cx = r.x + r.w / 2, cy = r.y + r.h / 2, dx = toward.x - cx, dy = toward.y - cy;
+  if (!dx && !dy) return {x: cx, y: cy};
+  const t = Math.min(dx ? (r.w / 2) / Math.abs(dx) : Infinity, dy ? (r.h / 2) / Math.abs(dy) : Infinity);
+  return {x: cx + dx * t, y: cy + dy * t};
+}
+function drawLinks() {
+  const svg = $("#links"); if (!svg) return;
+  const p = proj(), r = run(), cur = r && active() && r.current ? r.current.agent : null;
+  const links = flowLinks(p);
+  const parts = links.map(l => {
+    const a = cardSpot(l.from), b = cardSpot(l.to);
+    const p1 = edgePoint(a, {x: b.x + b.w / 2, y: b.y + b.h / 2}), p2 = edgePoint(b, {x: a.x + a.w / 2, y: a.y + a.h / 2});
+    const live = cur && (l.to === cur || (l.two && l.from === cur));
+    const mx = (p1.x + p2.x) / 2, my = (p1.y + p2.y) / 2;
+    return `<line x1="${p1.x}" y1="${p1.y}" x2="${p2.x}" y2="${p2.y}" class="${live ? "live" : ""}" marker-end="url(#${live ? "headLive" : "head"})" ${l.two && !l.text ? "" : ""}/>
+      ${l.text ? `<g class="lbl"><rect x="${mx - 4 - l.text.length * 3.6}" y="${my - 12}" width="${8 + l.text.length * 7.2}" height="22" rx="11"/><text x="${mx}" y="${my + 4}" text-anchor="middle">${esc(l.text)}</text></g>` : ""}`;
+  }).join("");
+  svg.innerHTML = `<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#57606A"/></marker>
+    <marker id="headLive" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#1D4ED8"/></marker></defs>${parts}`;
+  const t = $("#linkText");
+  if (t) t.textContent = links.length ? "How work moves between the cards: " + links.map(l => `${label(l.from)} to ${label(l.to)}${l.text ? " (" + l.text + ")" : ""}`).join("; ") + "." : "";
+}
+let saveSpotsTimer = null;
+function saveSpots(spots) {
+  const p = proj(); p.canvas = Object.assign({}, p.canvas || {}, spots);
+  clearTimeout(saveSpotsTimer);
+  saveSpotsTimer = setTimeout(() => guard(async () => { G.ps.project = await api(`/api/project/${G.pid}/update`, {canvas: proj().canvas}); }), 400);
+}
+function setupBoard() {
+  const board = $("#panels.board"); if (!board) return;
+  placeCards();
+  $("#boardReset").onclick = () => guard(async () => { G.ps.project = await api(`/api/project/${G.pid}/update`, {canvas: {}}); placeCards(); toast("Cards tidied up."); });
+  let drag = null;
+  board.addEventListener("pointerdown", e => {
+    const head = e.target.closest(".panel .ph .t"); if (!head || e.button !== 0) return;
+    if (e.target.closest("button, select, input, a, label")) return;
+    const card = head.closest(".panel"), a = card.id.slice(6), s = cardSpot(a);
+    drag = {a, card, sx: e.clientX, sy: e.clientY, x0: s.x, y0: s.y};
+    card.classList.add("dragging"); head.setPointerCapture(e.pointerId); e.preventDefault();
+  });
+  board.addEventListener("pointermove", e => {
+    if (!drag) return;
+    const x = Math.max(0, drag.x0 + e.clientX - drag.sx), y = Math.max(0, drag.y0 + e.clientY - drag.sy);
+    proj().canvas = Object.assign({}, proj().canvas || {}, {[drag.a]: Object.assign(cardSpot(drag.a), {x, y})});
+    drag.card.style.left = x + "px"; drag.card.style.top = y + "px"; drawLinks();
+  });
+  const end = () => { if (!drag) return; drag.card.classList.remove("dragging"); saveSpots({[drag.a]: cardSpot(drag.a)}); drag = null; placeCards(); };
+  board.addEventListener("pointerup", end); board.addEventListener("pointercancel", end);
+  board.addEventListener("keydown", e => {
+    const btn = e.target.closest("[data-move]"); if (!btn) return;
+    const step = e.shiftKey ? 80 : 20, d = {ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step]}[e.key];
+    if (!d) return; e.preventDefault();
+    const a = btn.dataset.move, s = cardSpot(a); s.x = Math.max(0, s.x + d[0]); s.y = Math.max(0, s.y + d[1]);
+    saveSpots({[a]: s}); placeCards();
+    const live = $("#boardLive"); if (live) live.textContent = `${label(a)} card moved to ${s.x}, ${s.y}.`;
+  });
+  if (window.ResizeObserver) {
+    const ro = new ResizeObserver(entries => { for (const en of entries) {
+      const card = en.target, a = card.id.slice(6), s = cardSpot(a), w = Math.round(card.offsetWidth), h = Math.round(card.offsetHeight);
+      if (Math.abs(w - s.w) > 4 || Math.abs(h - s.h) > 4) { saveSpots({[a]: Object.assign(s, {w, h})}); drawLinks(); } } });
+    proj().agents.forEach(a => { const el = $(`#panel-${a}`); if (el) ro.observe(el); });
+  }
 }
 function renderContext() {
   const p = proj(); const row = $("#ctxRow"); if (!row) return;
@@ -585,6 +706,7 @@ function renderRunArea() {
   $("#bResume")?.addEventListener("click", () => guard(async () => { G.ps.batch = await api(`/api/project/${G.pid}/batch_resume`, {batch_id: b.id}); renderRunArea(); }));
   bindPending(area);
   renderTop();
+  drawLinks();
   if (!active()) { const rc = $("#reqCard"); if (rc && !$("#req") && p.flow.mode !== "chat") renderRequest(); }
 }
 const TASK_STATE = {waiting: ["Waiting", ""], working: ["Working", "work"], done: ["Done", "ok"], failed: ["Failed", "bad"], skipped: ["Skipped", "warn"]};
@@ -656,6 +778,7 @@ function renderPanel(agent, header = true) {
     const keepScroll = oldTx ? {top: oldTx.scrollTop, bottom: oldTx.scrollHeight - oldTx.scrollTop - oldTx.clientHeight < 60} : null;
     const pill = working ? ["Working", "work"] : paused ? ["Paused", "warn"] : (r && r.status === "done" ? ["Done", "ok"] : ["Idle", ""]);
     el.innerHTML = `<div class="ph"><div class="t"><span class="dot" style="background:${color(agent)}" aria-hidden="true"></span>
+        ${layout() === "canvas" ? `<button class="btn icon small move" data-move="${agent}" aria-label="Move ${esc(label(agent))} card" aria-describedby="boardHelp" title="Move: arrow keys, or drag the title">${icon.move}</button>` : ""}
         <h2>${esc(label(agent))}</h2><span class="muted small">${esc(cur)}</span><span class="grow"></span><span class="pill ${pill[1]}">${pill[0]}</span></div>
       <div class="row" style="gap:8px">
         <span class="muted small">Best available model</span>
