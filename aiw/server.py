@@ -315,9 +315,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, self._upload(body))
             if path == "/api/settings":
                 changes = body or {}
-                gmail = changes.get("gmail")
-                if gmail is not None and not gmail.get("app_password"):
-                    gmail.pop("app_password", None)  # blank means keep the saved one
+                changes.pop("gmail", None)
                 cfg = S.update(changes)
                 for ps in list(hub().states.values()):
                     ps.reload()

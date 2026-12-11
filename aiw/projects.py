@@ -29,13 +29,12 @@ ADDONS = {
     "word_copy": "Word copy",
     "privacy": "Privacy check",
     "undo": "Undo points",
-    "gmail": "Gmail notice",
     "lighter_drafts": "Lighter model drafts",
 }
 
 
 def _addons(**on):
-    base = {"accessibility": False, "word_copy": False, "privacy": True, "undo": True, "gmail": False,
+    base = {"accessibility": False, "word_copy": False, "privacy": True, "undo": True,
             "lighter_drafts": False}
     base.update(on)
     return base
@@ -52,7 +51,7 @@ TEMPLATES = {
     "course_materials": {
         "label": "Course materials", "desc": "Research, build, check. Word copy and interactive HTML.",
         "flow": _flow("relay", [("codex", "research"), ("claude", "build"), ("antigravity", "check")]),
-        "addons": _addons(accessibility=True, word_copy=True, gmail=True),
+        "addons": _addons(accessibility=True, word_copy=True),
         "checks": ["files_changed", "html_scan"],
         "hint": "Make one complete, self-contained, accessible interactive HTML page (WCAG 2.1 AA: real headings, "
                 "labels, alt text, keyboard access, good contrast) plus anything else the request asks for.",

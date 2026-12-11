@@ -1,7 +1,8 @@
 /* AI Workspace window. Plain JavaScript, no build step. */
 "use strict";
 const TOKEN = new URLSearchParams(location.search).get("token") || "";
-const G = {st: null, pid: localStorage.getItem("aiw.pid"), ps: null, view: "workspace", uploads: [],
+const store = {get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* storage off */ } }};
+const G = {st: null, pid: store.get("aiw.pid"), ps: null, view: "workspace", uploads: [],
   files: null, fileSel: null, fileView: null, newp: null, flow: null, selftest: null, agentState: {},
   draftReq: "", chatText: "", update: null, runMode: "once",
   batchSrc: {kind: "folder", folder: "", pattern: "*.docx, *.pdf, *.txt, *.md", items: ""}};
@@ -79,11 +80,53 @@ async function installUpdate(path) {
   });
 }
 async function loadProject(pid) {
-  G.pid = pid; localStorage.setItem("aiw.pid", pid);
+  G.pid = pid; store.set("aiw.pid", pid);
   G.ps = await api(`/api/project/${pid}`);
   G.uploads = []; G.files = null; G.fileSel = null; G.flow = null;
+  if (G.ps.run) lastStatus["run" + G.ps.run.id] = G.ps.run.status;
+  if (G.ps.batch) lastStatus["batch" + G.ps.batch.id] = G.ps.batch.status;
 }
 async function refreshState() { G.st = await api("/api/state"); }
+
+// ------------------------------------------------------------------ Windows notifications
+const notifyPerm = () => ("Notification" in window) ? Notification.permission : "unsupported";
+function notifyStateText() {
+  return {granted: "Notifications are allowed.", denied: "Notifications are blocked for AI Workspace. To allow them, click the lock or tune icon at the left of the window's title bar, then turn on Notifications.",
+    default: "AI Workspace needs your permission once to show notifications.", unsupported: "This browser can't show notifications. Open AI Workspace in Chrome or Edge."}[notifyPerm()];
+}
+function firstRunNotifyAsk() {
+  // The first time you start a run, let Windows ask once whether AI Workspace may show notifications.
+  const asked = store.get("aiw.notifyAsked") === "1"; store.set("aiw.notifyAsked", "1");
+  if (!asked && notifyPerm() === "default") askNotifyPermission();
+}
+async function askNotifyPermission() { if (notifyPerm() === "default") { try { await Notification.requestPermission(); } catch (e) { /* older browsers */ } } }
+const lastStatus = {};
+function notify(title, body, pid, always) {
+  if (notifyPerm() !== "granted") return;
+  if (!always && document.visibilityState === "visible" && document.hasFocus()) return;  // you're looking at it already
+  try {
+    const n = new Notification(title, {body, tag: pid ? "aiw-" + pid : "aiw", renotify: true});
+    n.onclick = () => { window.focus(); n.close(); if (pid && pid !== G.pid) guard(async () => { await loadProject(pid); G.view = "workspace"; render(); }); };
+  } catch (e) { /* notifications unavailable */ }
+}
+function notifyFor(ev) {
+  const nt = (G.st && G.st.settings && G.st.settings.notifications) || {};
+  const pname = id => ((G.st && G.st.projects) || []).find(p => p.id === id)?.name || "A project";
+  if (ev.type === "run" && ev.run) {
+    const key = "run" + ev.run.id, prev = lastStatus[key], st = ev.run.status; lastStatus[key] = st;
+    if (!prev || prev === st || ev.run.batch_id) return;
+    if (nt.finished !== false && ["done", "failed", "stopped"].includes(st)) {
+      const v = st === "done" ? (VERDICT[ev.run.verdict] || ["Done"])[0] : STATUS[st][0];
+      notify(`${pname(ev.pid)}: run finished`, `Result: ${v}. ${(ev.run.request || "").slice(0, 90)}`, ev.pid);
+    }
+  } else if (ev.type === "batch" && ev.batch) {
+    const key = "batch" + ev.batch.id, prev = lastStatus[key], st = ev.batch.status; lastStatus[key] = st;
+    if (prev && prev !== st && nt.finished !== false && ["done", "failed"].includes(st))
+      notify(`${pname(ev.pid)}: batch ${st === "done" ? "finished" : "stopped with a problem"}`, `${ev.batch.done} of ${ev.batch.total} items done.`, ev.pid);
+  } else if (ev.type === "pending" && ev.item && nt.needs_you !== false) {
+    notify(`${label(ev.item.agent)} needs you`, `${pname(ev.pid)}: ${ev.item.title}`, ev.pid);
+  }
+}
 
 function connect() {
   const es = new EventSource("/api/events?token=" + encodeURIComponent(TOKEN));
@@ -94,6 +137,7 @@ function connect() {
 let panelTimers = {};
 function onEvent(ev) {
   const mine = ev.pid && ev.pid === G.pid && G.ps;
+  notifyFor(ev);
   switch (ev.type) {
     case "agent":
       if (!mine) return;
@@ -367,6 +411,7 @@ function batchSource() {
     {kind: "list", items: B.items.split("\n").map(x => x.trim()).filter(Boolean)};
 }
 async function startBatch() {
+  firstRunNotifyAsk();
   const p = proj(); const text = ($("#req")?.value || "").trim();
   if (!text) { toast("Write what the AIs should do for each item first."); $("#req")?.focus(); return; }
   const source = batchSource();
@@ -455,6 +500,7 @@ function flowSummary(f) {
   return f.steps.map(s => `${label(s.agent)} ${G.st.roles[s.role] || s.role}`).join(", then ");
 }
 async function startRun() {
+  firstRunNotifyAsk();
   const p = proj(); const text = ($("#req")?.value || "").trim();
   if (!text) { toast("Write what the AIs should do first."); $("#req")?.focus(); return; }
   let decisions = {}, attachments = G.uploads.map(u => ({id: u.id, decision: "keep"})), always = null;
@@ -878,7 +924,7 @@ function viewFiles() {
 
 // ------------------------------------------------------------------ settings
 function viewSettings() {
-  const s = G.st.settings; const gm = s.gmail || {};
+  const s = G.st.settings; const nt = s.notifications || {};
   const cp = s.agents.copilot || {};
   $("#main").innerHTML = `<h2 style="margin:0;font-size:18px">Settings</h2>
     <section class="card col"><h2>Version and updates</h2>
@@ -894,12 +940,12 @@ function viewSettings() {
     <section class="card col"><h2>Check the AIs</h2>
       <div class="row"><button class="btn" id="sTest">Check installs</button><button class="btn" id="sPing">Check sign-ins (uses a tiny bit of usage)</button></div>
       <div id="sTestOut">${G.selftest ? selftestTable(G.selftest) : ""}</div></section>
-    <section class="card col"><h2>Gmail notice</h2>
-      <p class="muted small" style="margin:0">Sends you an email when a run finishes. Uses a Gmail app password (Google Account, Security, App passwords). Saved only on this computer.</p>
-      <div class="grid2"><label class="col">Gmail address<input type="text" id="gAddr" value="${esc(gm.address)}"></label>
-      <label class="col">App password ${gm.has_password ? "(saved, leave blank to keep)" : ""}<input type="password" id="gPass" autocomplete="off"></label>
-      <label class="col">Send notices to (blank means the same address)<input type="text" id="gTo" value="${esc(gm.send_to)}"></label></div>
-      <div><button class="btn" id="gSave">Save Gmail settings</button></div></section>
+    <section class="card col" aria-labelledby="ntHead"><h2 id="ntHead">Windows notifications</h2>
+      <p class="muted small" style="margin:0">A Windows notification pops up when you're in another window. Clicking it brings you back to the project.</p>
+      <label class="row" style="gap:8px"><input type="checkbox" id="ntDone" ${nt.finished !== false ? "checked" : ""}> When a run or batch finishes</label>
+      <label class="row" style="gap:8px"><input type="checkbox" id="ntNeeds" ${nt.needs_you !== false ? "checked" : ""}> When an AI needs you (a choice, an approval or a plan to OK)</label>
+      <p class="small" style="margin:0" id="ntState">${notifyStateText()}</p>
+      <div class="row">${notifyPerm() === "default" ? '<button class="btn primary" id="ntAllow">Allow notifications</button>' : ""}<button class="btn" id="ntTest">Send a test notification</button></div></section>
     <section class="card col"><h2>Defaults</h2>
       <label class="row">Default thinking level <select id="sThink">${THINK.map(t => `<option ${s.thinking === t ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <label class="row">Stop a single AI turn after <input type="number" id="sTimeout" min="5" max="240" value="${s.turn_timeout_minutes}" style="width:80px"> minutes</label>
@@ -927,7 +973,14 @@ function viewSettings() {
   $("#cpSign").onclick = () => guard(async () => { await api("/api/agent/signin", {agent: "copilot"}); toast("A sign-in window opened. Follow the steps there."); });
   $("#sTest").onclick = () => runSelftest(false);
   $("#sPing").onclick = () => runSelftest(true);
-  $("#gSave").onclick = () => saveS({gmail: {address: $("#gAddr").value.trim(), app_password: $("#gPass").value.trim(), send_to: $("#gTo").value.trim()}}, "Gmail settings saved.");
+  const saveNt = () => saveS({notifications: {finished: $("#ntDone").checked, needs_you: $("#ntNeeds").checked}}, "Notification settings saved.");
+  $("#ntDone").onchange = saveNt; $("#ntNeeds").onchange = saveNt;
+  $("#ntAllow")?.addEventListener("click", () => guard(async () => { await askNotifyPermission(); render(); }));
+  $("#ntTest").onclick = () => guard(async () => {
+    if (notifyPerm() === "default") await askNotifyPermission();
+    if (notifyPerm() !== "granted") { toast(notifyStateText()); render(); return; }
+    notify("AI Workspace", "Notifications are working. You'll see these when a run finishes or an AI needs you.", null, true);
+    toast("Test notification sent. Look at the bottom right of your screen."); });
   $("#sSave").onclick = () => saveS({thinking: $("#sThink").value, turn_timeout_minutes: +$("#sTimeout").value, projects_dir: $("#sDir").value.trim(), window_browser: $("#sBrowser").value});
   $("#sAgents").onclick = () => { const agents = {};
     G.st.agent_order.forEach(a => { const c = {command: document.querySelector(`[data-cmd=${a}]`).value.trim()};

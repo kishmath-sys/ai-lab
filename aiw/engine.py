@@ -9,7 +9,6 @@ import uuid
 from pathlib import Path
 
 from . import checks as CK
-from . import notify
 from . import projects as P
 from . import settings as S
 from . import usage
@@ -800,12 +799,6 @@ class Run:
                         self.note(f"No Word copy for {rel}: {exc}", "warn")
         self.checks = CK.run_checks(p, self.id, sorted(self.changed), self.tests_before)
         self.verdict = self.checks["verdict"]
-        if p.get("addons", {}).get("gmail") and not self.batch_id:
-            names = ", ".join(sorted(self.changed)[:15]) or "no files changed"
-            ok, msg = notify.send_notice(f"AI Workspace: {p['name']} finished ({self.verdict})",
-                                         f"Project: {p['name']}\nResult: {self.verdict}\nFiles: {names}\n\n"
-                                         f"Open AI Workspace to see the files and the proof from the checks.")
-            self.note(msg, "info" if ok else "warn")
         self.status = "done"
         self.finished = now_iso()
         self.current = None
@@ -954,13 +947,6 @@ class Batch:
             self.status = "done"
             self.finished = now_iso()
             self.save()
-            p = ps.project
-            if p.get("addons", {}).get("gmail"):
-                lines = [f"{i['n']}. {i['name']}: {i['verdict'] or i['status']}" for i in self.items]
-                ok, msg = notify.send_notice(f"AI Workspace: batch finished in {p['name']}",
-                                             f"Project: {p['name']}\n\n" + "\n".join(lines) +
-                                             "\n\nOpen AI Workspace to see the files and the proof from the checks.")
-                BUS.publish("notice", pid=self.pid, text=msg, level="info" if ok else "warn")
             BUS.publish("notice", pid=self.pid, text=f"Batch finished: {len(self.items)} items.", level="done")
         except Exception as exc:
             self.status = "failed"

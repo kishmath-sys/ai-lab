@@ -48,7 +48,7 @@ DEFAULTS = {
     "auto_handoff": True,
     "lighter_before_handoff": False,
     "usage": {"anchors": {}, "rates": {}},
-    "gmail": {"address": "", "app_password": "", "send_to": ""},
+    "notifications": {"finished": True, "needs_you": True},
     "presets": {},
     "turn_timeout_minutes": 45,
     "window_browser": "auto",
@@ -71,7 +71,11 @@ def _merge(base, extra):
 
 def load():
     with _LOCK:
-        data = _merge(DEFAULTS, read_json(_path(), {}) or {})
+        stored = read_json(_path(), {}) or {}
+        if "gmail" in stored:  # the Gmail notice was removed in 1.3: delete its saved app password from disk
+            stored.pop("gmail")
+            write_json(_path(), stored)
+        data = _merge(DEFAULTS, stored)
         if not data.get("projects_dir"):
             data["projects_dir"] = str(default_projects_dir())
         return data
@@ -90,9 +94,5 @@ def update(changes):
 
 
 def public(data=None):
-    """Settings safe to show in the window: the Gmail app password is never sent back."""
-    data = copy.deepcopy(data or load())
-    gmail = data.get("gmail", {})
-    gmail["has_password"] = bool(gmail.get("app_password"))
-    gmail["app_password"] = ""
-    return data
+    """Settings to show in the window. Nothing secret is stored in settings."""
+    return copy.deepcopy(data or load())
